@@ -84,7 +84,7 @@ class FitnessEvaluator:
 
     def __init__(self, config: SimulationConfig) -> None: ...
     def evaluate(self, individual: LayoutIndividual) -> float:
-        """Zwraca ocenę układu. Większa wartość oznacza lepszy wynik."""
+        """Sumuje koszty poszczególnych mieszkań i zwraca wynik do minimalizacji."""
         ...
 
     def _count_modules(self, grid: Grid) -> dict[ModuleType, int]:
@@ -93,24 +93,7 @@ class FitnessEvaluator:
 
     def _service_entrance(self, grid: Grid, head: tuple[int, int]) -> tuple[int, int] | None:
         """Zwraca jedno wolne pole przed drzwiami usługi lub None, gdy wejście jest zablokowane."""
-        row, col = head
-        module = grid[row][col]
-        door = module.door
-        if door is None or module.body_direction is None:
-            return None
-        if door.on_body:
-            if module.body_direction == BodyDirection.RIGHT:
-                col += 1
-            else:
-                row += 1
-        dr, dc = door.side.value
-        r, c = row + dr, col + dc
-        if not (0 <= r < self.config.rows and 0 <= c < self.config.cols):
-            return None
-        # Na styku połówek sąsiadem jest ten sam kontener. Tylko EMPTY daje przejście.
-        if grid[r][c].module_type != ModuleType.EMPTY:
-            return None
-        return r, c
+        ...
 
     def _is_fully_accessible_bfs(self, grid: Grid) -> bool:
         """Sprawdza, czy jeden spójny obszar EMPTY daje dojście do każdego modułu.
@@ -119,8 +102,6 @@ class FitnessEvaluator:
         """
         ...
 
-    SERVICES = (ModuleType.KITCHEN, ModuleType.SANITARY, ModuleType.COMMON)
-    DIRECTIONS = ((1, 0), (-1, 0), (0, 1), (0, -1))
     def _build_distance_grid(self, grid: Grid) -> DistanceGrid:
         """Buduje mapę dla ocenianego układu. Każdy z trzech wieloźródłowych BFS
         startuje z odległością 0 na pustych polach przed ustalonymi drzwiami
@@ -129,58 +110,10 @@ class FitnessEvaluator:
         Na polach zajętych wszystkie trzy wartości pozostają równe -1.
         Drzwi prowadzące poza planszę lub na zajęte pole nie są źródłem BFS.
         """
-
-        distances: DistanceGrid = [
-            [[-1, -1, -1] for _ in range(self.config.cols)]
-            for _ in range(self.config.rows)
-        ]
-        queues: dict[ModuleType, deque[tuple[int, int]]] = {
-            service: deque() for service in self.SERVICES
-        }
-
-        seen: set[Cell] = set()
-        for i in range(self.config.rows):
-            for j in range(self.config.cols):
-                module = grid[i][j]
-                service = module.module_type
-                if service not in queues or module in seen:
-                    continue
-                # Przy RIGHT i DOWN pierwsza napotkana połowa jest głową.
-                seen.add(module)
-                index = self.SERVICES.index(service)
-                entrance = self._service_entrance(grid, (i, j))
-                if entrance is None:
-                    continue
-                r, c = entrance
-                if distances[r][c][index] == -1:
-                    distances[r][c][index] = 0
-                    queues[service].append((r, c))
-
-        for service, queue in queues.items():
-            self._bfs(grid, queue, service, distances)
-
-        return distances
+        ...
 
     def _bfs(self, grid: Grid, queue: deque[tuple[int, int]], service: ModuleType, distances: DistanceGrid) -> None:
-        index = self.SERVICES.index(service)
-        level = 0
-        while queue:
-            for _ in range(len(queue)):
-                i, j = queue.popleft()
-
-                for di, dj in self.DIRECTIONS:
-                    r, c = i + di, j + dj
-
-                    if not (0 <= r < self.config.rows and 0 <= c < self.config.cols):
-                        continue
-                    if grid[r][c].module_type != ModuleType.EMPTY:
-                        continue
-                    if distances[r][c][index] != -1:
-                        continue
-
-                    distances[r][c][index] = level + 1
-                    queue.append((r, c))
-            level += 1
+        ...
 
     def _calculate_avg_distance_to_amenities(self, grid: Grid, distances: DistanceGrid) -> float:
         """Dla każdego mieszkania odczytuje z mapy minimum odległości >= 0
@@ -190,7 +123,7 @@ class FitnessEvaluator:
         ...
 
     def _calculate_infrastructure_penalties(self, grid: Grid) -> float:
-        """Wyznacza karę za niedobór usług względem liczby mieszkań i za zbyt mało wolnego terenu."""
+        """Zasady naliczania kar pozostają do ustalenia."""
         ...
 
 
@@ -242,7 +175,8 @@ class GeneticSolver:
 
     def __init__(self, evaluator: FitnessEvaluator, operators: GeneticOperators) -> None: ...
     def _build_problem(self) -> Problem:
-        """Tworzy Problem maksymalizacji. Osobnik EvoTorch (dtype=object) przechowuje
+        """Tworzy Problem("min") z kosztem zwracanym bezpośrednio przez evaluate().
+        Osobnik EvoTorch (dtype=object) przechowuje
         listę głów (wiersz, kolumna, typ, kierunek, dane drzwi), z której odtwarzamy
         planszę do evaluate(). Dla każdej głowy tworzymy jeden Cell i wpisujemy go w oba pola.
         """
