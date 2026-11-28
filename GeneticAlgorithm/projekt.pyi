@@ -2,6 +2,10 @@
 
 from dataclasses import dataclass
 from enum import Enum
+from typing import TypeAlias
+from collections import deque
+
+from evotorch import Problem
 
 
 class ModuleType(Enum):
@@ -12,43 +16,64 @@ class ModuleType(Enum):
     COMMON = 4
 
 
+class BodyDirection(Enum):
+    RIGHT = 0
+    DOWN = 1
+
+
 class DoorSide(Enum):
-    NONE = 0
-    TOP = 1
-    BOTTOM = 2
-    LEFT = 3
-    RIGHT = 4
+    RIGHT = (0, 1)
+    DOWN = (1, 0)
+    LEFT = (0, -1)
+    TOP = (-1, 0)
 
 
-@dataclass
+@dataclass(frozen=True)
+class Door:
+    side: DoorSide
+    on_body: bool = False  # False: drzwi na głowie; True: na drugiej połowie.
+
+
+@dataclass(eq=False)
 class Cell:
-    """Jedno pole planszy. Puste pole ma NONE, kontener ma jedną stronę drzwi."""
+    """Puste pole ma typ EMPTY i kierunek None. Każdy kontener ma kierunek
+    RIGHT albo DOWN i zajmuje dwa pola wskazujące na ten sam obiekt Cell.
+    Każda usługa ma jedne drzwi na zewnętrznej krawędzi wybranej połowy.
+    Mieszkanie i EMPTY mają door=None.
+    """
 
     module_type: ModuleType
-    door: DoorSide = DoorSide.NONE
+    body_direction: BodyDirection | None = None
+    door: Door | None = None
+
+
+Grid: TypeAlias = list[list[Cell]]
+# Na każdej pozycji osobna lista [kuchnia, sanitariaty, wspólna].
+DistanceGrid: TypeAlias = list[list[list[int]]]
 
 
 @dataclass
 class SimulationConfig:
-    """Wymiary planszy, minimalny udział wolnych pól i liczba mieszkań na moduł usługowy."""
+    """Wymiary działki w komórkach siatki. Jeden kontener zajmuje dwie komórki."""
 
     rows: int
     cols: int
-    min_empty_ratio: float = 0.25
-    max_living_per_kitchen: int = 8
-    max_living_per_sanitary: int = 6
-    max_living_per_common: int = 12
 
 
 class LayoutIndividual:
-    """Jedna propozycja osiedla. grid[wiersz][kolumna] opisuje jedno pole."""
+    """Głowa (r, c) zajmuje również (r, c+1) przy RIGHT albo (r+1, c) przy DOWN.
 
-    grid: list[list[Cell]]
+    Obie pozycje zawierają referencję do tego samego obiektu Cell:
+    dla RIGHT zachodzi grid[r][c] is grid[r][c+1], a dla DOWN
+    grid[r][c] is grid[r+1][c]. Głowa to lewa lub górna pozycja tej pary.
+    """
+
+    grid: Grid
     fitness: float
 
-    def __init__(self, grid: list[list[Cell]]) -> None: ...
+    def __init__(self, grid: Grid) -> None: ...
     def clone(self) -> "LayoutIndividual":
-        """Kopiuje planszę razem z komórkami, aby mutacja kopii nie zmieniała rodzica."""
+        """Kopiuje każdy kontener raz. Oba pola kopii wskazują na ten sam nowy obiekt."""
         ...
 
 
@@ -62,75 +87,185 @@ class FitnessEvaluator:
         """Zwraca ocenę układu. Większa wartość oznacza lepszy wynik."""
         ...
 
-    def _count_modules(self, grid: list[list[Cell]], target: ModuleType) -> int: ...
-    def _count_blocked_doors(self, grid: list[list[Cell]]) -> int:
-        """Liczy drzwi skierowane poza planszę albo na zajęte pole."""
+    def _count_modules(self, grid: Grid) -> dict[ModuleType, int]:
+        """Zlicza każdy obiekt kontenera raz, według tożsamości; pomija EMPTY."""
         ...
 
-    def _is_fully_accessible_bfs(self, grid: list[list[Cell]]) -> bool:
-        """Sprawdza, czy pola przed wszystkimi drzwiami łączy jedna sieć przejść w czterech kierunkach."""
+    def _service_entrance(self, grid: Grid, head: tuple[int, int]) -> tuple[int, int] | None:
+        """Zwraca jedno wolne pole przed drzwiami usługi lub None, gdy wejście jest zablokowane."""
+        row, col = head
+        module = grid[row][col]
+        door = module.door
+        if door is None or module.body_direction is None:
+            return None
+        if door.on_body:
+            if module.body_direction == BodyDirection.RIGHT:
+                col += 1
+            else:
+                row += 1
+        dr, dc = door.side.value
+        r, c = row + dr, col + dc
+        if not (0 <= r < self.config.rows and 0 <= c < self.config.cols):
+            return None
+        # Na styku połówek sąsiadem jest ten sam kontener. Tylko EMPTY daje przejście.
+        if grid[r][c].module_type != ModuleType.EMPTY:
+            return None
+        return r, c
+
+    def _is_fully_accessible_bfs(self, grid: Grid) -> bool:
+        """Sprawdza, czy jeden spójny obszar EMPTY daje dojście do każdego modułu.
+        Obszar musi dosięgać ustalonych wejść wszystkich usług oraz co najmniej
+        jednego pustego pola przy dowolnej połowie każdego mieszkania.
+        """
         ...
 
-    def _calculate_avg_distance_to_amenities(self, grid: list[list[Cell]]) -> float:
-        """Dla każdego mieszkania mierzy dojście do najbliższej usługi każdego z trzech typów i uśrednia wyniki."""
+    SERVICES = (ModuleType.KITCHEN, ModuleType.SANITARY, ModuleType.COMMON)
+    DIRECTIONS = ((1, 0), (-1, 0), (0, 1), (0, -1))
+    def _build_distance_grid(self, grid: Grid) -> DistanceGrid:
+        """Buduje mapę dla ocenianego układu. Każdy z trzech wieloźródłowych BFS
+        startuje z odległością 0 na pustych polach przed ustalonymi drzwiami
+        usług danego typu i rozchodzi się po EMPTY w czterech kierunkach. Zapisuje jeden krok
+        więcej u kolejnego sąsiada. -1 oznacza brak dojścia do danej usługi.
+        Na polach zajętych wszystkie trzy wartości pozostają równe -1.
+        Drzwi prowadzące poza planszę lub na zajęte pole nie są źródłem BFS.
+        """
+
+        distances: DistanceGrid = [
+            [[-1, -1, -1] for _ in range(self.config.cols)]
+            for _ in range(self.config.rows)
+        ]
+        queues: dict[ModuleType, deque[tuple[int, int]]] = {
+            service: deque() for service in self.SERVICES
+        }
+
+        seen: set[Cell] = set()
+        for i in range(self.config.rows):
+            for j in range(self.config.cols):
+                module = grid[i][j]
+                service = module.module_type
+                if service not in queues or module in seen:
+                    continue
+                # Przy RIGHT i DOWN pierwsza napotkana połowa jest głową.
+                seen.add(module)
+                index = self.SERVICES.index(service)
+                entrance = self._service_entrance(grid, (i, j))
+                if entrance is None:
+                    continue
+                r, c = entrance
+                if distances[r][c][index] == -1:
+                    distances[r][c][index] = 0
+                    queues[service].append((r, c))
+
+        for service, queue in queues.items():
+            self._bfs(grid, queue, service, distances)
+
+        return distances
+
+    def _bfs(self, grid: Grid, queue: deque[tuple[int, int]], service: ModuleType, distances: DistanceGrid) -> None:
+        index = self.SERVICES.index(service)
+        level = 0
+        while queue:
+            for _ in range(len(queue)):
+                i, j = queue.popleft()
+
+                for di, dj in self.DIRECTIONS:
+                    r, c = i + di, j + dj
+
+                    if not (0 <= r < self.config.rows and 0 <= c < self.config.cols):
+                        continue
+                    if grid[r][c].module_type != ModuleType.EMPTY:
+                        continue
+                    if distances[r][c][index] != -1:
+                        continue
+
+                    distances[r][c][index] = level + 1
+                    queue.append((r, c))
+            level += 1
+
+    def _calculate_avg_distance_to_amenities(self, grid: Grid, distances: DistanceGrid) -> float:
+        """Dla każdego mieszkania odczytuje z mapy minimum odległości >= 0
+        osobno dla każdej usługi, spośród pól dostępu przy obu połowach modułu.
+        Uśrednia trzy liczby na mieszkanie po sprawdzeniu dostępności usług.
+        """
         ...
 
-    def _calculate_infrastructure_penalties(self, grid: list[list[Cell]]) -> float:
+    def _calculate_infrastructure_penalties(self, grid: Grid) -> float:
         """Wyznacza karę za niedobór usług względem liczby mieszkań i za zbyt mało wolnego terenu."""
         ...
 
 
 class GeneticOperators:
-    """Tworzy osobniki, wybiera rodziców i modyfikuje plansze potomków."""
+    """Generuje plansze oraz krzyżuje i mutuje całe kontenery 1×2."""
 
     config: SimulationConfig
 
     def __init__(self, config: SimulationConfig) -> None: ...
-    def generate_random_individual(self) -> LayoutIndividual: ...
-    def tournament_selection(
-        self, population: list[LayoutIndividual], tournament_size: int
-    ) -> LayoutIndividual:
-        """Losuje uczestników turnieju i zwraca osobnika o najwyższym fitness."""
+    def generate_random_individual(self) -> LayoutIndividual:
+        """Przy tworzeniu każdej usługi wybiera jedno wejście na obwodzie modułu."""
         ...
-
     def crossover_2d_block(
         self, parent_a: LayoutIndividual, parent_b: LayoutIndividual
     ) -> tuple[LayoutIndividual, LayoutIndividual]:
-        """Tworzy dwoje potomków przez wymianę prostokątnego fragmentu między kopiami rodziców."""
+        """Wymienia całe moduły wewnątrz prostokąta. Cięcie przecinające moduł
+        któregokolwiek rodzica pozostawia obie kopie bez zmian.
+        """
         ...
 
     def mutate(self, individual: LayoutIndividual, mutation_rate: float) -> None:
-        """Z podanym prawdopodobieństwem wykonuje jedną z trzech mutacji bezpośrednio na potomku."""
+        """Z podanym prawdopodobieństwem wykonuje jedną mutację na potomku."""
         ...
 
-    def _mutate_swap_cells(self, grid: list[list[Cell]]) -> None: ...
-    def _mutate_change_type(self, grid: list[list[Cell]]) -> None:
-        """Zmienia typ pola i dopasowuje drzwi, również przy dodaniu lub usunięciu kontenera."""
+    def _mutate_move_module(self, grid: Grid) -> None:
+        """Przenosi obie referencje, jeśli nowy obrys mieści się i nie koliduje z innym modułem."""
         ...
 
-    def _mutate_rotate_door(self, grid: list[list[Cell]]) -> None: ...
+    def _mutate_change_type(self, grid: Grid) -> None:
+        """Zmienia typ na wspólnym obiekcie. Dodanie wpisuje jeden nowy moduł
+        w oba pola, a usunięcie zastępuje oba wpisy wolnymi polami EMPTY.
+        Przy zmianie na usługę ustawia wejście, przy zmianie na mieszkanie usuwa je.
+        """
+        ...
 
+    def _mutate_rotate_module(self, grid: Grid) -> None:
+        """Obraca moduł wokół głowy: RIGHT → DOWN w prawo lub DOWN → RIGHT w lewo.
+        Nowa druga komórka musi być EMPTY i leżeć na planszy;
+        przenosimy na nią referencję do obiektu głowy, a zwolnione pole staje się EMPTY.
+        Kierunek drzwi obraca się razem z modułem; drzwi pozostają na tej samej połowie.
+        """
+        ...
 
 class GeneticSolver:
-    """Prowadzi ewolucję populacji i zapisuje zwrócone oceny w polu fitness osobników."""
+    """Łączy ocenę plansz i własne operatory z GeneticAlgorithm biblioteki EvoTorch."""
 
     evaluator: FitnessEvaluator
     operators: GeneticOperators
 
     def __init__(self, evaluator: FitnessEvaluator, operators: GeneticOperators) -> None: ...
+    def _build_problem(self) -> Problem:
+        """Tworzy Problem maksymalizacji. Osobnik EvoTorch (dtype=object) przechowuje
+        listę głów (wiersz, kolumna, typ, kierunek, dane drzwi), z której odtwarzamy
+        planszę do evaluate(). Dla każdej głowy tworzymy jeden Cell i wpisujemy go w oba pola.
+        """
+        ...
+
     def run(
         self,
         generations: int,
         population_size: int,
-        elitism_count: int,
         mutation_rate: float,
+        tournament_size: int = 3,
+        elitist: bool = True,
     ) -> LayoutIndividual:
-        """Zachowuje elitę, uzupełnia pokolenie potomstwem i na końcu zwraca najlepszy układ."""
+        """Uruchamia GeneticAlgorithm z własnym krzyżowaniem i mutacją. Operator
+        CrossOver EvoTorch wybiera rodziców w turnieju o rozmiarze tournament_size.
+        Przy elitist=True kolejne pokolenie tworzą najlepsi z rodziców i dzieci.
+        Zwraca najlepszy znaleziony układ.
+        """
         ...
 
 
 class LayoutVisualizer:
-    """Rysuje kolorowe moduły, oznaczenia drzwi, wolne przejścia i legendę."""
+    """Rysuje moduły, wolne przejścia i pojedyncze ustalone wejście każdej usługi."""
 
     def render(self, individual: LayoutIndividual, output_file: str | None = None) -> None:
         """Wyświetla plan lub zapisuje go do pliku, gdy podano ścieżkę."""
