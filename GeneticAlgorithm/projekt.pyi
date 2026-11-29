@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import TypeAlias
+from typing import ClassVar, TypeAlias
 from collections import deque
 
 from evotorch import Problem
@@ -80,6 +80,9 @@ class LayoutIndividual:
 class FitnessEvaluator:
     """Ocenia liczbę mieszkań, przejścia, odległości i dostępność usług."""
 
+    SERVICES: ClassVar[tuple[ModuleType, ...]]
+    DIRECTIONS: ClassVar[tuple[tuple[int, int], ...]]
+
     config: SimulationConfig
 
     def __init__(self, config: SimulationConfig) -> None: ...
@@ -91,15 +94,8 @@ class FitnessEvaluator:
         """Zlicza każdy obiekt kontenera raz, według tożsamości; pomija EMPTY."""
         ...
 
-    def _service_entrance(self, grid: Grid, head: tuple[int, int]) -> tuple[int, int] | None:
+    def _empty_cell_in_front_of_door(self, grid: Grid, head: tuple[int, int]) -> tuple[int, int] | None:
         """Zwraca jedno wolne pole przed drzwiami usługi lub None, gdy wejście jest zablokowane."""
-        ...
-
-    def _is_fully_accessible_bfs(self, grid: Grid) -> bool:
-        """Sprawdza, czy jeden spójny obszar EMPTY daje dojście do każdego modułu.
-        Obszar musi dosięgać ustalonych wejść wszystkich usług oraz co najmniej
-        jednego pustego pola przy dowolnej połowie każdego mieszkania.
-        """
         ...
 
     def _build_distance_grid(self, grid: Grid) -> DistanceGrid:

@@ -4,11 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, TypeAlias
+from typing import ClassVar, TypeAlias
 from collections import deque
 
-if TYPE_CHECKING:
-    from evotorch import Problem
+from evotorch import Problem
 
 
 class ModuleType(Enum):
@@ -84,6 +83,13 @@ class LayoutIndividual:
 class FitnessEvaluator:
     """Ocenia liczbę mieszkań, przejścia, odległości i dostępność usług."""
 
+    SERVICES: ClassVar[tuple[ModuleType, ...]] = (
+        ModuleType.KITCHEN,
+        ModuleType.SANITARY,
+        ModuleType.COMMON,
+    )
+    DIRECTIONS: ClassVar[tuple[tuple[int, int], ...]] = ((1, 0), (-1, 0), (0, 1), (0, -1))
+
     config: SimulationConfig
 
     def __init__(self, config: SimulationConfig) -> None:
@@ -97,7 +103,7 @@ class FitnessEvaluator:
         """Zlicza każdy obiekt kontenera raz, według tożsamości; pomija EMPTY."""
         raise NotImplementedError
 
-    def _service_entrance(self, grid: Grid, head: tuple[int, int]) -> tuple[int, int] | None:
+    def _empty_cell_in_front_of_door(self, grid: Grid, head: tuple[int, int]) -> tuple[int, int] | None:
         """Zwraca jedno wolne pole przed drzwiami usługi lub None, gdy wejście jest zablokowane."""
         row, col = head
         module = grid[row][col]
@@ -110,23 +116,14 @@ class FitnessEvaluator:
             else:
                 row += 1
         dr, dc = door.side.value
-        r, c = row + dr, col + dc
-        if not (0 <= r < self.config.rows and 0 <= c < self.config.cols):
+        row += dr
+        col += dc
+        if not (0 <= row < self.config.rows and 0 <= col < self.config.cols):
             return None
-        # Na styku połówek sąsiadem jest ten sam kontener. Tylko EMPTY daje przejście.
-        if grid[r][c].module_type != ModuleType.EMPTY:
-            return None
-        return r, c
+        if grid[row][col].module_type == ModuleType.EMPTY:
+            return row, col
+        return None
 
-    def _is_fully_accessible_bfs(self, grid: Grid) -> bool:
-        """Sprawdza, czy jeden spójny obszar EMPTY daje dojście do każdego modułu.
-        Obszar musi dosięgać ustalonych wejść wszystkich usług oraz co najmniej
-        jednego pustego pola przy dowolnej połowie każdego mieszkania.
-        """
-        raise NotImplementedError
-
-    SERVICES = (ModuleType.KITCHEN, ModuleType.SANITARY, ModuleType.COMMON)
-    DIRECTIONS = ((1, 0), (-1, 0), (0, 1), (0, -1))
     def _build_distance_grid(self, grid: Grid) -> DistanceGrid:
         """Buduje mapę dla ocenianego układu. Każdy z trzech wieloźródłowych BFS
         startuje z odległością 0 na pustych polach przed ustalonymi drzwiami
@@ -144,19 +141,22 @@ class FitnessEvaluator:
             service: deque() for service in self.SERVICES
         }
 
-        seen: set[Cell] = set()
         for i in range(self.config.rows):
             for j in range(self.config.cols):
                 module = grid[i][j]
                 service = module.module_type
-                if service not in queues or module in seen:
+                if service not in queues:
                     continue
-                # Przy RIGHT i DOWN pierwsza napotkana połowa jest głową.
-                seen.add(module)
+
+                # Ten sam obiekt po lewej lub wyżej oznacza drugą połowę kontenera.
+                if (j > 0 and grid[i][j - 1] is module) or (i > 0 and grid[i - 1][j] is module):
+                    continue
+
                 index = self.SERVICES.index(service)
-                entrance = self._service_entrance(grid, (i, j))
+                entrance = self._empty_cell_in_front_of_door(grid, (i, j))
                 if entrance is None:
                     continue
+
                 r, c = entrance
                 if distances[r][c][index] == -1:
                     distances[r][c][index] = 0
