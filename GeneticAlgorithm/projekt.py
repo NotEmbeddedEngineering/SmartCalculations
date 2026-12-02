@@ -1,18 +1,16 @@
-"""Model planszy i obliczanie odległości do usług."""
-
 from __future__ import annotations
-
+from collections import deque
 from dataclasses import dataclass
 from enum import Enum
 from typing import ClassVar, TypeAlias
-from collections import deque
-
-from evotorch import Problem
+import torch
+from evotorch import Problem, Solution, SolutionBatch
+from evotorch.operators import CrossOver, Operator
 
 
 class ModuleType(Enum):
-    EMPTY = 0       # Wolne pole: przejście lub plac.
-    LIVING = 1      # Moduł mieszkalny.
+    EMPTY = 0
+    LIVING = 1
     KITCHEN = 2
     SANITARY = 3
     COMMON = 4
@@ -33,61 +31,89 @@ class DoorSide(Enum):
 @dataclass(frozen=True)
 class Door:
     side: DoorSide
-    on_body: bool = False  # False: drzwi na głowie; True: na drugiej połowie.
+    on_body: bool = False
 
 
 @dataclass(eq=False)
 class Cell:
-    """Puste pole ma typ EMPTY i kierunek None. Każdy kontener ma kierunek
-    RIGHT albo DOWN i zajmuje dwa pola wskazujące na ten sam obiekt Cell.
-    Każda usługa ma jedne drzwi na zewnętrznej krawędzi wybranej połowy.
-    Mieszkanie i EMPTY mają door=None.
-    """
-
     module_type: ModuleType
     body_direction: BodyDirection | None = None
     door: Door | None = None
 
 
-Grid: TypeAlias = list[list[Cell]]
-# Na każdej pozycji osobna lista [kuchnia, sanitariaty, wspólna].
-DistanceGrid: TypeAlias = list[list[list[int]]]
-
-
 @dataclass
 class SimulationConfig:
-    """Wymiary działki w komórkach siatki. Jeden kontener zajmuje dwie komórki."""
-
     rows: int
     cols: int
 
 
 class LayoutIndividual:
-    """Głowa (r, c) zajmuje również (r, c+1) przy RIGHT albo (r+1, c) przy DOWN.
-
-    Obie pozycje zawierają referencję do tego samego obiektu Cell:
-    dla RIGHT zachodzi grid[r][c] is grid[r][c+1], a dla DOWN
-    grid[r][c] is grid[r+1][c]. Głowa to lewa lub górna pozycja tej pary.
-    """
-
-    grid: Grid
+    grid: list[list[Cell]]
     fitness: float
 
-    def __init__(self, grid: Grid) -> None:
-        raise NotImplementedError
-    def clone(self) -> "LayoutIndividual":
-        """Kopiuje każdy kontener raz. Oba pola kopii wskazują na ten sam nowy obiekt."""
-        raise NotImplementedError
+    def __init__(self, grid: list[list[Cell]], fitness: float = float("inf")) -> None:
+        self.grid = grid
+        self.fitness = fitness
 
+
+# Wiersz genome: [module_type, row, col, body_direction, door_code]
+Genome: TypeAlias = list[list[int]]
+IdGrid: TypeAlias = list[list[int]]
+DistanceGrid: TypeAlias = list[list[list[int]]]
+
+DOOR_SIDES: tuple[DoorSide, ...] = (DoorSide.RIGHT, DoorSide.DOWN, DoorSide.LEFT, DoorSide.TOP)
+
+
+def decode_to_id_grid(flat_values: torch.Tensor, config: SimulationConfig) -> tuple[Genome, IdGrid]:
+    """Szybkie rzutowanie tensora z EvoTorch na lekką mapę ID."""
+    genome: Genome = flat_values.view(-1, 5).tolist()
+    id_grid: IdGrid = [[-1] * config.cols for _ in range(config.rows)]
+
+    for cid, (mod_type, r, c, direction, _) in enumerate(genome):
+        if mod_type == ModuleType.EMPTY.value:
+            continue
+        id_grid[r][c] = cid
+        if direction == BodyDirection.RIGHT.value:
+            id_grid[r][c + 1] = cid
+        else:
+            id_grid[r + 1][c] = cid
+
+    return genome, id_grid
+
+
+def decode_to_layout(flat_values: torch.Tensor, config: SimulationConfig) -> LayoutIndividual:
+    """Pełne dekodowanie tylko na sam koniec programu pod wizualizację."""
+    genome: Genome = flat_values.view(-1, 5).tolist()
+    grid = [[Cell(ModuleType.EMPTY) for _ in range(config.cols)] for _ in range(config.rows)]
+
+    for mod_type_val, r, c, dir_val, door_code in genome:
+        if mod_type_val == ModuleType.EMPTY.value:
+            continue
+
+        mod_type = ModuleType(mod_type_val)
+        direction = BodyDirection(dir_val)
+        door = None
+
+        if mod_type in (ModuleType.KITCHEN, ModuleType.SANITARY, ModuleType.COMMON):
+            door = Door(side=DOOR_SIDES[door_code // 2], on_body=bool(door_code % 2))
+
+        cell = Cell(module_type=mod_type, body_direction=direction, door=door)
+        grid[r][c] = cell
+        if direction == BodyDirection.RIGHT:
+            grid[r][c + 1] = cell
+        else:
+            grid[r + 1][c] = cell
+
+    return LayoutIndividual(grid=grid)
 
 class FitnessEvaluator:
-    """Ocenia liczbę mieszkań, przejścia, odległości i dostępność usług."""
+    """Wieloźródłowy BFS i ocena układu na czystych intach."""
 
-    SERVICES: ClassVar[tuple[ModuleType, ...]] = (
-        ModuleType.KITCHEN,
-        ModuleType.SANITARY,
-        ModuleType.COMMON,
-    )
+    SERVICE_TO_INDEX: ClassVar[dict[int, int]] = {
+        ModuleType.KITCHEN.value: 0,
+        ModuleType.SANITARY.value: 1,
+        ModuleType.COMMON.value: 2,
+    }
     DIRECTIONS: ClassVar[tuple[tuple[int, int], ...]] = ((1, 0), (-1, 0), (0, 1), (0, -1))
 
     config: SimulationConfig
@@ -95,80 +121,60 @@ class FitnessEvaluator:
     def __init__(self, config: SimulationConfig) -> None:
         self.config = config
 
-    def evaluate(self, individual: LayoutIndividual) -> float:
-        """Sumuje koszty poszczególnych mieszkań i zwraca wynik do minimalizacji."""
-        raise NotImplementedError
-
-    def _count_modules(self, grid: Grid) -> dict[ModuleType, int]:
-        """Zlicza każdy obiekt kontenera raz, według tożsamości; pomija EMPTY."""
-        raise NotImplementedError
-
-    def _empty_cell_in_front_of_door(self, grid: Grid, head: tuple[int, int]) -> tuple[int, int] | None:
-        """Zwraca jedno wolne pole przed drzwiami usługi lub None, gdy wejście jest zablokowane."""
-        row, col = head
-        module = grid[row][col]
-        door = module.door
-        if door is None or module.body_direction is None:
-            return None
-        if door.on_body:
-            if module.body_direction == BodyDirection.RIGHT:
+    def _empty_cell_in_front_of_door(
+        self, id_grid: IdGrid, row: int, col: int, direction: int, door_code: int
+    ) -> tuple[int, int] | None:
+        """Zwraca wolne pole przed drzwiami usługi lub None, gdy wejście jest zamurowane."""
+        if door_code % 2 == 1:  # on_body == True (drzwi na drugiej połowie kontenera)
+            if direction == BodyDirection.RIGHT.value:
                 col += 1
             else:
                 row += 1
-        dr, dc = door.side.value
+
+        dr, dc = DOOR_SIDES[door_code // 2].value
         row += dr
         col += dc
+
         if not (0 <= row < self.config.rows and 0 <= col < self.config.cols):
             return None
-        if grid[row][col].module_type == ModuleType.EMPTY:
+        if id_grid[row][col] == -1:
             return row, col
         return None
 
-    def _build_distance_grid(self, grid: Grid) -> DistanceGrid:
-        """Buduje mapę dla ocenianego układu. Każdy z trzech wieloźródłowych BFS
-        startuje z odległością 0 na pustych polach przed ustalonymi drzwiami
-        usług danego typu i rozchodzi się po EMPTY w czterech kierunkach. Zapisuje jeden krok
-        więcej u kolejnego sąsiada. -1 oznacza brak dojścia do danej usługi.
-        Na polach zajętych wszystkie trzy wartości pozostają równe -1.
-        Drzwi prowadzące poza planszę lub na zajęte pole nie są źródłem BFS.
-        """
-
+    def _build_distance_grid(self, genome: Genome, id_grid: IdGrid) -> DistanceGrid:
+        """Buduje mapę odległości. Zamiast skanować 2D grid, lecimy prosto po wierszach genome."""
         distances: DistanceGrid = [
             [[-1, -1, -1] for _ in range(self.config.cols)]
             for _ in range(self.config.rows)
         ]
-        queues: dict[ModuleType, deque[tuple[int, int]]] = {
-            service: deque() for service in self.SERVICES
-        }
+        queues: list[deque[tuple[int, int]]] = [deque(), deque(), deque()]
 
-        for i in range(self.config.rows):
-            for j in range(self.config.cols):
-                module = grid[i][j]
-                service = module.module_type
-                if service not in queues:
-                    continue
+        for mod_type, r, c, direction, door_code in genome:
+            index = self.SERVICE_TO_INDEX.get(mod_type)
+            if index is None:
+                continue
 
-                # Ten sam obiekt po lewej lub wyżej oznacza drugą połowę kontenera.
-                if (j > 0 and grid[i][j - 1] is module) or (i > 0 and grid[i - 1][j] is module):
-                    continue
+            entrance = self._empty_cell_in_front_of_door(id_grid, r, c, direction, door_code)
+            if entrance is None:
+                continue
 
-                index = self.SERVICES.index(service)
-                entrance = self._empty_cell_in_front_of_door(grid, (i, j))
-                if entrance is None:
-                    continue
+            er, ec = entrance
+            if distances[er][ec][index] == -1:
+                distances[er][ec][index] = 0
+                queues[index].append((er, ec))
 
-                r, c = entrance
-                if distances[r][c][index] == -1:
-                    distances[r][c][index] = 0
-                    queues[service].append((r, c))
-
-        for service, queue in queues.items():
-            self._bfs(grid, queue, service, distances)
+        for index in range(3):
+            self._bfs(id_grid, queues[index], index, distances)
 
         return distances
 
-    def _bfs(self, grid: Grid, queue: deque[tuple[int, int]], service: ModuleType, distances: DistanceGrid) -> None:
-        index = self.SERVICES.index(service)
+    def _bfs(
+        self,
+        id_grid: IdGrid,
+        queue: deque[tuple[int, int]],
+        service_index: int,
+        distances: DistanceGrid,
+    ) -> None:
         level = 0
         while queue:
             for _ in range(len(queue)):
@@ -179,83 +185,93 @@ class FitnessEvaluator:
 
                     if not (0 <= r < self.config.rows and 0 <= c < self.config.cols):
                         continue
-                    if grid[r][c].module_type != ModuleType.EMPTY:
+                    if id_grid[r][c] != -1:
                         continue
-                    if distances[r][c][index] != -1:
+                    if distances[r][c][service_index] != -1:
                         continue
 
-                    distances[r][c][index] = level + 1
+                    distances[r][c][service_index] = level + 1
                     queue.append((r, c))
             level += 1
 
-    def _calculate_avg_distance_to_amenities(self, grid: Grid, distances: DistanceGrid) -> float:
-        """Dla każdego mieszkania odczytuje z mapy minimum odległości >= 0
-        osobno dla każdej usługi, spośród pól dostępu przy obu połowach modułu.
-        Uśrednia trzy liczby na mieszkanie po sprawdzeniu dostępności usług.
-        """
+    def _calculate_avg_distance_to_amenities(self, genome: Genome, id_grid: IdGrid, distances: DistanceGrid) -> float | None:
+        """Liczy średni dystans z mieszkań do 3 usług. Zwraca None, jeśli któreś mieszkanie jest odcięte."""
         raise NotImplementedError
 
-    def _calculate_infrastructure_penalties(self, grid: Grid) -> float:
-        """Zasady naliczania kar pozostają do ustalenia."""
+    def evaluate(self, flat_values: torch.Tensor) -> tuple[int, float, float]:
+        """Dekoduje tensor, odpala BFS i zwraca 3 cele: (liczba_mieszkan, sredni_dystans, kary)."""
         raise NotImplementedError
 
+    def _calculate_infrastructure_penalties(self, genome: Genome, id_grid: IdGrid) -> float:
+        """Liczy kary za brak wymaganego stosunku kuchni/sanitariatów lub za małą przestrzeń wspólną."""
+        raise NotImplementedError
 
-class GeneticOperators:
-    """Generuje plansze oraz krzyżuje i mutuje całe kontenery 1×2."""
+class ContainerLayoutProblem(Problem):
+    """Definicja problemu wielokryterialnego (NSGA-II) dla EvoTorch."""
+
+    config: SimulationConfig
+    evaluator: FitnessEvaluator
+    max_containers: int
+
+    def __init__(self, config: SimulationConfig, evaluator: FitnessEvaluator) -> None:
+        self.config = config
+        self.evaluator = evaluator
+        self.max_containers = (config.rows * config.cols) // 2
+
+        super().__init__(
+            objective_sense=["max", "min", "min"],  # [mieszkania, dystans, kary]
+            solution_length=self.max_containers * 5,
+            dtype=torch.int64,
+            num_actors="max",
+        )
+
+    def _fill(self, values: torch.Tensor) -> None:
+        """Generuje startową populację losowych, bezkolizyjnych układów kontenerów."""
+        raise NotImplementedError
+
+    def _evaluate(self, solution: Solution) -> None:
+        """Wywołuje evaluator.evaluate(solution.values) i zapisuje wynik przez solution.set_evals(...)."""
+        raise NotImplementedError
+
+class Block2DCrossOver(CrossOver):
+    """Natywny operator krzyżowania blokowego 2D wpięty w EvoTorch."""
 
     config: SimulationConfig
 
-    def __init__(self, config: SimulationConfig) -> None:
-        raise NotImplementedError
-    def generate_random_individual(self) -> LayoutIndividual:
-        """Przy tworzeniu każdej usługi wybiera jedno wejście na obwodzie modułu."""
-        raise NotImplementedError
-    def crossover_2d_block(
-        self, parent_a: LayoutIndividual, parent_b: LayoutIndividual
-    ) -> tuple[LayoutIndividual, LayoutIndividual]:
-        """Wymienia całe moduły wewnątrz prostokąta. Cięcie przecinające moduł
-        któregokolwiek rodzica pozostawia obie kopie bez zmian.
-        """
+    def __init__(self, problem: ContainerLayoutProblem, config: SimulationConfig, tournament_size: int = 3) -> None:
+        super().__init__(problem, tournament_size=tournament_size)
+        self.config = config
+
+    def _do_cross_over(self, parents1: torch.Tensor, parents2: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Wymienia moduły wewnątrz losowego prostokąta 2D bez przecinania kontenerów."""
         raise NotImplementedError
 
-    def mutate(self, individual: LayoutIndividual, mutation_rate: float) -> None:
-        """Z podanym prawdopodobieństwem wykonuje jedną mutację na potomku."""
+
+class ContainerMutation(Operator):
+    """Natywny operator mutacji (przesunięcie, obrót, zmiana typu) na tensorze populacji."""
+
+    config: SimulationConfig
+    mutation_rate: float
+
+    def __init__(self, problem: ContainerLayoutProblem, config: SimulationConfig, mutation_rate: float) -> None:
+        super().__init__(problem)
+        self.config = config
+        self.mutation_rate = mutation_rate
+
+    def _do(self, batch: SolutionBatch) -> None:
+        """Modyfikuje batch.access_values() w miejscu dla wylosowanych osobników."""
         raise NotImplementedError
 
-    def _mutate_move_module(self, grid: Grid) -> None:
-        """Przenosi obie referencje, jeśli nowy obrys mieści się i nie koliduje z innym modułem."""
-        raise NotImplementedError
-
-    def _mutate_change_type(self, grid: Grid) -> None:
-        """Zmienia typ na wspólnym obiekcie. Dodanie wpisuje jeden nowy moduł
-        w oba pola, a usunięcie zastępuje oba wpisy wolnymi polami EMPTY.
-        Przy zmianie na usługę ustawia wejście, przy zmianie na mieszkanie usuwa je.
-        """
-        raise NotImplementedError
-
-    def _mutate_rotate_module(self, grid: Grid) -> None:
-        """Obraca moduł wokół głowy: RIGHT → DOWN w prawo lub DOWN → RIGHT w lewo.
-        Nowa druga komórka musi być EMPTY i leżeć na planszy;
-        przenosimy na nią referencję do obiektu głowy, a zwolnione pole staje się EMPTY.
-        Kierunek drzwi obraca się razem z modułem; drzwi pozostają na tej samej połowie.
-        """
-        raise NotImplementedError
 
 class GeneticSolver:
-    """Łączy ocenę plansz i własne operatory z GeneticAlgorithm biblioteki EvoTorch."""
+    """Konfiguruje i uruchamia GeneticAlgorithm (NSGA-II) z EvoTorch."""
 
+    config: SimulationConfig
     evaluator: FitnessEvaluator
-    operators: GeneticOperators
 
-    def __init__(self, evaluator: FitnessEvaluator, operators: GeneticOperators) -> None:
-        raise NotImplementedError
-    def _build_problem(self) -> Problem:
-        """Tworzy Problem("min") z kosztem zwracanym bezpośrednio przez evaluate().
-        Osobnik EvoTorch (dtype=object) przechowuje
-        listę głów (wiersz, kolumna, typ, kierunek, dane drzwi), z której odtwarzamy
-        planszę do evaluate(). Dla każdej głowy tworzymy jeden Cell i wpisujemy go w oba pola.
-        """
-        raise NotImplementedError
+    def __init__(self, config: SimulationConfig, evaluator: FitnessEvaluator) -> None:
+        self.config = config
+        self.evaluator = evaluator
 
     def run(
         self,
@@ -263,15 +279,9 @@ class GeneticSolver:
         population_size: int,
         mutation_rate: float,
         tournament_size: int = 3,
-        elitist: bool = True,
-    ) -> LayoutIndividual:
-        """Uruchamia GeneticAlgorithm z własnym krzyżowaniem i mutacją. Operator
-        CrossOver EvoTorch wybiera rodziców w turnieju o rozmiarze tournament_size.
-        Przy elitist=True kolejne pokolenie tworzą najlepsi z rodziców i dzieci.
-        Zwraca najlepszy znaleziony układ.
-        """
+    ) -> list[LayoutIndividual]:
+        """Uruchamia ewolucję z PandasLogger i zwraca zdekodowany front Pareto."""
         raise NotImplementedError
-
 
 class LayoutVisualizer:
     """Rysuje moduły, wolne przejścia i pojedyncze ustalone wejście każdej usługi."""
