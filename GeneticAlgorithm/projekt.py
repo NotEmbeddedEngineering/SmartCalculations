@@ -43,8 +43,13 @@ class Cell:
 
 @dataclass
 class SimulationConfig:
+    """Wymiary planszy i wagi dojścia do usług."""
+
     rows: int
     cols: int
+    kitchen_weight: float = 1.0
+    sanitary_weight: float = 1.0
+    common_weight: float = 1.0
 
 
 class LayoutIndividual:
@@ -56,8 +61,13 @@ class LayoutIndividual:
         self.fitness = fitness
 
 
-# Wiersz genome: [module_type, row, col, body_direction, door_code]
+# Genome to lista wpisów odczytanych z tensora EvoTorch.
+# Jeden wpis opisuje cały kontener jako [typ, wiersz, kolumna, orientacja, kod drzwi].
+# Wiersz i kolumna wskazują lewą lub górną połowę kontenera. Wpis EMPTY jest pomijany.
 Genome: TypeAlias = list[list[int]]
+
+# IdGrid to plansza indeksowana przez [wiersz][kolumna].
+# -1 oznacza wolne pole. Obie połówki kontenera mają indeks jego wpisu w Genome.
 IdGrid: TypeAlias = list[list[int]]
 DistanceGrid: TypeAlias = list[list[list[int]]]
 
@@ -65,25 +75,44 @@ DOOR_SIDES: tuple[DoorSide, ...] = (DoorSide.RIGHT, DoorSide.DOWN, DoorSide.LEFT
 
 
 def decode_to_id_grid(flat_values: torch.Tensor, config: SimulationConfig) -> tuple[Genome, IdGrid]:
-    """Szybkie rzutowanie tensora z EvoTorch na lekką mapę ID."""
+    """Czyta tensor EvoTorch po pięć liczb na wpis i zwraca genom oraz planszę ID.
+
+    Puste pola na planszy mają wartość -1. Obie połówki kontenera dostają numer jego
+    wiersza w genomie. Błędne dane kontenera, wyjście poza planszę lub
+    nałożenie na inny kontener powodują ValueError.
+    """
     genome: Genome = flat_values.view(-1, 5).tolist()
     id_grid: IdGrid = [[-1] * config.cols for _ in range(config.rows)]
 
-    for cid, (mod_type, r, c, direction, _) in enumerate(genome):
-        if mod_type == ModuleType.EMPTY.value:
+    for cid, (mod_type, row, col, direction, door_code) in enumerate(genome):
+        module_type = ModuleType(mod_type)
+        if module_type == ModuleType.EMPTY:
             continue
-        id_grid[r][c] = cid
+
         if direction == BodyDirection.RIGHT.value:
-            id_grid[r][c + 1] = cid
+            body_row, body_col = row, col + 1
+        elif direction == BodyDirection.DOWN.value:
+            body_row, body_col = row + 1, col
         else:
-            id_grid[r + 1][c] = cid
+            raise ValueError(f"Nieznana orientacja kontenera: {direction}.")
+        if not (0 <= row <= body_row < config.rows and 0 <= col <= body_col < config.cols):
+            raise ValueError(f"Kontener {cid} wychodzi poza planszę.")
+        if id_grid[row][col] != -1 or id_grid[body_row][body_col] != -1:
+            raise ValueError(f"Kontener {cid} nakłada się na inny kontener.")
+        if module_type != ModuleType.LIVING and not 0 <= door_code < 2 * len(DOOR_SIDES):
+            raise ValueError(f"Kontener {cid} ma niepoprawny kod drzwi: {door_code}.")
+
+        id_grid[row][col] = id_grid[body_row][body_col] = cid
 
     return genome, id_grid
 
 
 def decode_to_layout(flat_values: torch.Tensor, config: SimulationConfig) -> LayoutIndividual:
-    """Pełne dekodowanie tylko na sam koniec programu pod wizualizację."""
-    genome: Genome = flat_values.view(-1, 5).tolist()
+    """Zwraca planszę do narysowania. Obie połówki wskazują na ten sam Cell.
+
+    Korzysta z tych samych kontroli co decode_to_id_grid.
+    """
+    genome, _ = decode_to_id_grid(flat_values, config)
     grid = [[Cell(ModuleType.EMPTY) for _ in range(config.cols)] for _ in range(config.rows)]
 
     for mod_type_val, r, c, dir_val, door_code in genome:
@@ -124,8 +153,8 @@ class FitnessEvaluator:
     def _empty_cell_in_front_of_door(
         self, id_grid: IdGrid, row: int, col: int, direction: int, door_code: int
     ) -> tuple[int, int] | None:
-        """Zwraca wolne pole przed drzwiami usługi lub None, gdy wejście jest zamurowane."""
-        if door_code % 2 == 1:  # on_body == True (drzwi na drugiej połowie kontenera)
+        """Zwraca wolne pole przed drzwiami. Poza planszą lub przy zajętym polu zwraca None."""
+        if door_code % 2 == 1:  # Drzwi na drugiej połowie kontenera.
             if direction == BodyDirection.RIGHT.value:
                 col += 1
             else:
@@ -142,7 +171,11 @@ class FitnessEvaluator:
         return None
 
     def _build_distance_grid(self, genome: Genome, id_grid: IdGrid) -> DistanceGrid:
-        """Buduje mapę odległości. Zamiast skanować 2D grid, lecimy prosto po wierszach genome."""
+        """Liczy dojście do najbliższej kuchni, sanitariatów i przestrzeni wspólnej.
+
+        Dla każdego typu zaczyna od wszystkich wolnych pól przed drzwiami
+        i przypisuje im odległość 0. Zajęte pola oraz pola bez dojścia mają -1.
+        """
         distances: DistanceGrid = [
             [[-1, -1, -1] for _ in range(self.config.cols)]
             for _ in range(self.config.rows)
@@ -168,13 +201,12 @@ class FitnessEvaluator:
 
         return distances
 
-    def _bfs(
-        self,
-        id_grid: IdGrid,
-        queue: deque[tuple[int, int]],
-        service_index: int,
-        distances: DistanceGrid,
-    ) -> None:
+    def _bfs(self, id_grid: IdGrid, queue: deque[tuple[int, int]], service_index: int, distances: DistanceGrid) -> None:
+        """Rozchodzi się po wolnych polach, po jednej warstwie na raz.
+
+        Kolejka na starcie zawiera pola z odległością 0 dla wybranej usługi.
+        Odległość zapisujemy przy dodaniu pola do kolejki, więc wystarczy jedna wizyta.
+        """
         level = 0
         while queue:
             for _ in range(len(queue)):
@@ -195,7 +227,17 @@ class FitnessEvaluator:
             level += 1
 
     def _calculate_avg_distance_to_amenities(self, genome: Genome, id_grid: IdGrid, distances: DistanceGrid) -> float | None:
-        """Liczy średni dystans z mieszkań do 3 usług. Zwraca None, jeśli któreś mieszkanie jest odcięte."""
+        """Dobiera położenie drzwi każdego mieszkania na podstawie mapy BFS.
+
+        Z genome odczytuje położenie mieszkań, a w id_grid szuka pustych pól
+        przy obu połówkach każdego mieszkania. Dla każdego pola
+        z dojściem do wszystkich trzech usług liczy średnią ważoną odległości.
+        Kuchnia, sanitariaty i przestrzeń wspólna mają osobne dodatnie wagi.
+        Przy równych wagach wynik jest taki sam jak przy zwykłej średniej.
+        Drzwi wychodzą na pole z najniższą średnią ważoną.
+        Zwraca średnią z wyników mieszkań lub None, jeśli któreś mieszkanie
+        nie ma pola z dojściem do wszystkich trzech usług.
+        """
         raise NotImplementedError
 
     def evaluate(self, flat_values: torch.Tensor) -> tuple[int, float, float]:
@@ -242,8 +284,14 @@ class Block2DCrossOver(CrossOver):
         super().__init__(problem, tournament_size=tournament_size)
         self.config = config
 
-    def _do_cross_over(self, parents1: torch.Tensor, parents2: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Wymienia moduły wewnątrz losowego prostokąta 2D bez przecinania kontenerów."""
+    def _do_cross_over(self, parents1: torch.Tensor, parents2: torch.Tensor) -> SolutionBatch:
+        """Ma połączyć rodziców z odpowiadających sobie wierszy obu tensorów.
+
+        Dla każdej pary losuje prostokąt. Każde dziecko bierze kontenery
+        spoza prostokąta od jednego rodzica, a te wewnątrz od drugiego.
+        Jeśli granica przecina kontener u któregoś rodzica, dzieci dostają
+        kopie układów rodziców. Wynik to jeden SolutionBatch ze wszystkimi dziećmi.
+        """
         raise NotImplementedError
 
 
