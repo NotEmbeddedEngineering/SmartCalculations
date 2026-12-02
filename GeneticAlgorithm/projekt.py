@@ -43,13 +43,16 @@ class Cell:
 
 @dataclass
 class SimulationConfig:
-    """Wymiary planszy i wagi dojścia do usług."""
+    """Wymiary planszy, wagi dojścia i ustawienia kar."""
 
     rows: int
     cols: int
     kitchen_weight: float = 1.0
     sanitary_weight: float = 1.0
     common_weight: float = 1.0
+    min_empty_ratio: float = 0.25
+    inaccessible_living_penalty: float = 1000.0  # Za każde mieszkanie bez dojścia.
+    missing_empty_cell_penalty: float = 1.0  # Za każde brakujące wolne pole.
 
 
 class LayoutIndividual:
@@ -226,7 +229,9 @@ class FitnessEvaluator:
                     queue.append((r, c))
             level += 1
 
-    def _calculate_avg_distance_to_amenities(self, genome: Genome, id_grid: IdGrid, distances: DistanceGrid) -> float | None:
+    def _calculate_avg_distance_to_amenities(
+        self, genome: Genome, id_grid: IdGrid, distances: DistanceGrid
+    ) -> tuple[float | None, int]:
         """Dobiera położenie drzwi każdego mieszkania na podstawie mapy BFS.
 
         Z genome odczytuje położenie mieszkań, a w id_grid szuka pustych pól
@@ -235,17 +240,28 @@ class FitnessEvaluator:
         Kuchnia, sanitariaty i przestrzeń wspólna mają osobne dodatnie wagi.
         Przy równych wagach wynik jest taki sam jak przy zwykłej średniej.
         Drzwi wychodzą na pole z najniższą średnią ważoną.
-        Zwraca średnią z wyników mieszkań lub None, jeśli któreś mieszkanie
-        nie ma pola z dojściem do wszystkich trzech usług.
+        Zwraca średni dystans i liczbę mieszkań bez dojścia do kompletu usług.
+        Średni dystans to None, jeśli któreś mieszkanie nie ma takiego dojścia
+        albo na planszy nie ma mieszkań.
         """
         raise NotImplementedError
 
     def evaluate(self, flat_values: torch.Tensor) -> tuple[int, float, float]:
-        """Dekoduje tensor, odpala BFS i zwraca 3 cele: (liczba_mieszkan, sredni_dystans, kary)."""
+        """Zwraca liczbę mieszkań, średni dystans i sumę kar.
+
+        Liczy wszystkie mieszkania. Do kar za infrastrukturę dolicza
+        inaccessible_living_penalty za każde mieszkanie bez kompletu dojść.
+        Gdy średni dystans to None, jako dystans podaje liczbę pól planszy.
+        """
         raise NotImplementedError
 
     def _calculate_infrastructure_penalties(self, genome: Genome, id_grid: IdGrid) -> float:
-        """Liczy kary za brak wymaganego stosunku kuchni/sanitariatów lub za małą przestrzeń wspólną."""
+        """Liczy kary za niedobór usług i brak wolnych pól.
+
+        Każde pole o wartości -1 w id_grid liczy się do wolnej powierzchni.
+        Wymagane minimum to ceil(rows * cols * min_empty_ratio). Za każde
+        brakujące pole dolicza missing_empty_cell_penalty.
+        """
         raise NotImplementedError
 
 class ContainerLayoutProblem(Problem):
@@ -328,7 +344,13 @@ class GeneticSolver:
         mutation_rate: float,
         tournament_size: int = 3,
     ) -> list[LayoutIndividual]:
-        """Uruchamia ewolucję z PandasLogger i zwraca zdekodowany front Pareto."""
+        """Zwraca front Pareto spośród poprawnych układów z końcowej populacji.
+
+        Układ musi mieć przynajmniej jedno mieszkanie, dojście do kompletu usług
+        dla każdego mieszkania i wymaganą liczbę wolnych pól. Układy z karami
+        mogą brać udział w ewolucji. Pierwszy wynik ma najwięcej mieszkań,
+        a przy remisie najkrótszy średni dystans. Brak poprawnych układów daje pustą listę.
+        """
         raise NotImplementedError
 
 class LayoutVisualizer:
