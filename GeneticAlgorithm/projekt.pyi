@@ -9,19 +9,16 @@ import torch
 from evotorch import Problem, Solution, SolutionBatch
 from evotorch.operators import CrossOver, Operator
 
-
 class ModuleType(Enum):
-    EMPTY = 0       # Wolne pole: przejście lub plac.
-    LIVING = 1      # Moduł mieszkalny.
+    EMPTY = 0  # Wolne pole: przejście lub plac.
+    LIVING = 1  # Moduł mieszkalny.
     KITCHEN = 2
     SANITARY = 3
     COMMON = 4
 
-
 class BodyDirection(Enum):
     RIGHT = 0
     DOWN = 1
-
 
 class DoorSide(Enum):
     RIGHT = (0, 1)
@@ -29,12 +26,10 @@ class DoorSide(Enum):
     LEFT = (0, -1)
     TOP = (-1, 0)
 
-
 @dataclass(frozen=True)
 class Door:
     side: DoorSide
     on_body: bool = False  # False: drzwi na głowie. True: na drugiej połowie.
-
 
 @dataclass(eq=False)
 class Cell:
@@ -43,7 +38,6 @@ class Cell:
     module_type: ModuleType
     body_direction: BodyDirection | None = None
     door: Door | None = None
-
 
 @dataclass
 class SimulationConfig:
@@ -58,7 +52,6 @@ class SimulationConfig:
     inaccessible_living_penalty: float = 1000.0  # Za każde mieszkanie bez dojścia.
     missing_empty_cell_penalty: float = 1.0  # Za każde brakujące wolne pole.
 
-
 class LayoutIndividual:
     """Zdekodowana plansza do wizualizacji. Głowa to lewa lub górna połowa kontenera."""
 
@@ -66,7 +59,6 @@ class LayoutIndividual:
     fitness: float
 
     def __init__(self, grid: list[list[Cell]], fitness: float = ...) -> None: ...
-
 
 # Genome to lista wpisów odczytanych z tensora EvoTorch.
 # Jeden wpis opisuje cały kontener jako [typ, wiersz, kolumna, orientacja, kod drzwi].
@@ -82,7 +74,6 @@ DistanceGrid: TypeAlias = list[list[list[int]]]
 # Kod drzwi to dwukrotność indeksu strony plus 1, jeśli drzwi są na drugiej połowie.
 DOOR_SIDES: tuple[DoorSide, ...]
 
-
 def decode_to_id_grid(flat_values: torch.Tensor, config: SimulationConfig) -> tuple[Genome, IdGrid]:
     """Czyta tensor EvoTorch po pięć liczb na wpis i zwraca genom oraz planszę ID.
 
@@ -90,16 +81,12 @@ def decode_to_id_grid(flat_values: torch.Tensor, config: SimulationConfig) -> tu
     wiersza w genomie. Błędne dane kontenera, wyjście poza planszę lub
     nałożenie na inny kontener powodują ValueError.
     """
-    ...
-
 
 def decode_to_layout(flat_values: torch.Tensor, config: SimulationConfig) -> LayoutIndividual:
     """Zwraca planszę do narysowania. Obie połówki wskazują na ten sam Cell.
 
     Korzysta z tych samych kontroli co decode_to_id_grid.
     """
-    ...
-
 
 class FitnessEvaluator:
     """Ocenia układ za pomocą genomu i mapy zajętości."""
@@ -110,12 +97,10 @@ class FitnessEvaluator:
     config: SimulationConfig
 
     def __init__(self, config: SimulationConfig) -> None: ...
-
     def _empty_cell_in_front_of_door(
         self, id_grid: IdGrid, row: int, col: int, direction: int, door_code: int
     ) -> tuple[int, int] | None:
         """Zwraca wolne pole przed drzwiami. Poza planszą lub przy zajętym polu zwraca None."""
-        ...
 
     def _build_distance_grid(self, genome: Genome, id_grid: IdGrid) -> DistanceGrid:
         """Liczy dojście do najbliższej kuchni, sanitariatów i przestrzeni wspólnej.
@@ -123,21 +108,13 @@ class FitnessEvaluator:
         Dla każdego typu zaczyna od wszystkich wolnych pól przed drzwiami
         i przypisuje im odległość 0. Zajęte pola oraz pola bez dojścia mają -1.
         """
-        ...
 
-    def _bfs(
-        self,
-        id_grid: IdGrid,
-        queue: deque[tuple[int, int]],
-        service_index: int,
-        distances: DistanceGrid,
-    ) -> None:
+    def _bfs(self, id_grid: IdGrid, queue: deque[tuple[int, int]], service_index: int, distances: DistanceGrid) -> None:
         """Rozchodzi się po wolnych polach, po jednej warstwie na raz.
 
         Kolejka na starcie zawiera pola z odległością 0 dla wybranej usługi.
         Odległość zapisujemy przy dodaniu pola do kolejki, więc wystarczy jedna wizyta.
         """
-        ...
 
     def _calculate_avg_distance_to_amenities(
         self, genome: Genome, id_grid: IdGrid, distances: DistanceGrid
@@ -154,7 +131,6 @@ class FitnessEvaluator:
         Średni dystans to None, jeśli któreś mieszkanie nie ma takiego dojścia
         albo na planszy nie ma mieszkań.
         """
-        ...
 
     def evaluate(self, flat_values: torch.Tensor) -> tuple[int, float, float]:
         """Zwraca liczbę mieszkań, średni dystans i sumę kar.
@@ -163,7 +139,6 @@ class FitnessEvaluator:
         inaccessible_living_penalty za każde mieszkanie bez kompletu dojść.
         Gdy średni dystans to None, jako dystans podaje liczbę pól planszy.
         """
-        ...
 
     def _calculate_infrastructure_penalties(self, genome: Genome, id_grid: IdGrid) -> float:
         """Liczy kary za niedobór usług i brak wolnych pól.
@@ -172,8 +147,6 @@ class FitnessEvaluator:
         Wymagane minimum to ceil(rows * cols * min_empty_ratio). Za każde
         brakujące pole dolicza missing_empty_cell_penalty.
         """
-        ...
-
 
 class ContainerLayoutProblem(Problem):
     """Definiuje całkowitoliczbowy genom i trzy cele dla EvoTorch."""
@@ -183,15 +156,11 @@ class ContainerLayoutProblem(Problem):
     max_containers: int
 
     def __init__(self, config: SimulationConfig, evaluator: FitnessEvaluator) -> None: ...
-
     def _fill(self, values: torch.Tensor) -> None:
         """Wypełnia tensor populacji bezkolizyjnymi układami."""
-        ...
 
     def _evaluate(self, solution: Solution) -> None:
         """Przekazuje wynik oceny do Solution.set_evals."""
-        ...
-
 
 class Block2DCrossOver(CrossOver):
     """Operator krzyżowania blokowego 2D."""
@@ -201,7 +170,6 @@ class Block2DCrossOver(CrossOver):
     def __init__(
         self, problem: ContainerLayoutProblem, config: SimulationConfig, tournament_size: int = 3
     ) -> None: ...
-
     def _do_cross_over(self, parents1: torch.Tensor, parents2: torch.Tensor) -> SolutionBatch:
         """Ma połączyć rodziców z odpowiadających sobie wierszy obu tensorów.
 
@@ -210,8 +178,6 @@ class Block2DCrossOver(CrossOver):
         Jeśli granica przecina kontener u któregoś rodzica, dzieci dostają
         kopie układów rodziców. Wynik to jeden SolutionBatch ze wszystkimi dziećmi.
         """
-        ...
-
 
 class ContainerMutation(Operator):
     """Operator mutacji na tensorze populacji."""
@@ -219,12 +185,11 @@ class ContainerMutation(Operator):
     config: SimulationConfig
     mutation_rate: float
 
-    def __init__(self, problem: ContainerLayoutProblem, config: SimulationConfig, mutation_rate: float) -> None: ...
-
+    def __init__(
+        self, problem: ContainerLayoutProblem, config: SimulationConfig, mutation_rate: float
+    ) -> None: ...
     def _do(self, batch: SolutionBatch) -> None:
         """Modyfikuje genom wybranych osobników przez batch.access_values()."""
-        ...
-
 
 class GeneticSolver:
     """Uruchamia wielokryterialny GeneticAlgorithm z EvoTorch."""
@@ -233,7 +198,6 @@ class GeneticSolver:
     evaluator: FitnessEvaluator
 
     def __init__(self, config: SimulationConfig, evaluator: FitnessEvaluator) -> None: ...
-
     def run(
         self,
         generations: int,
@@ -248,12 +212,9 @@ class GeneticSolver:
         mogą brać udział w ewolucji. Pierwszy wynik ma najwięcej mieszkań,
         a przy remisie najkrótszy średni dystans. Brak poprawnych układów daje pustą listę.
         """
-        ...
-
 
 class LayoutVisualizer:
     """Rysuje moduły, wolne przejścia i pojedyncze ustalone wejście każdej usługi."""
 
     def render(self, individual: LayoutIndividual, output_file: str | None = None) -> None:
         """Wyświetla plan lub zapisuje go do pliku, gdy podano ścieżkę."""
-        ...

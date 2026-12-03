@@ -1,8 +1,10 @@
 from __future__ import annotations
+
 from collections import deque
 from dataclasses import dataclass
 from enum import Enum
 from typing import ClassVar, TypeAlias
+
 import torch
 from evotorch import Problem, Solution, SolutionBatch
 from evotorch.operators import CrossOver, Operator
@@ -138,6 +140,7 @@ def decode_to_layout(flat_values: torch.Tensor, config: SimulationConfig) -> Lay
 
     return LayoutIndividual(grid=grid)
 
+
 class FitnessEvaluator:
     """Wieloźródłowy BFS i ocena układu na czystych intach."""
 
@@ -180,8 +183,7 @@ class FitnessEvaluator:
         i przypisuje im odległość 0. Zajęte pola oraz pola bez dojścia mają -1.
         """
         distances: DistanceGrid = [
-            [[-1, -1, -1] for _ in range(self.config.cols)]
-            for _ in range(self.config.rows)
+            [[-1, -1, -1] for _ in range(self.config.cols)] for _ in range(self.config.rows)
         ]
         queues: list[deque[tuple[int, int]]] = [deque(), deque(), deque()]
 
@@ -264,6 +266,7 @@ class FitnessEvaluator:
         """
         raise NotImplementedError
 
+
 class ContainerLayoutProblem(Problem):
     """Definicja problemu wielokryterialnego (NSGA-II) dla EvoTorch."""
 
@@ -291,12 +294,15 @@ class ContainerLayoutProblem(Problem):
         """Wywołuje evaluator.evaluate(solution.values) i zapisuje wynik przez solution.set_evals(...)."""
         raise NotImplementedError
 
+
 class Block2DCrossOver(CrossOver):
     """Natywny operator krzyżowania blokowego 2D wpięty w EvoTorch."""
 
     config: SimulationConfig
 
-    def __init__(self, problem: ContainerLayoutProblem, config: SimulationConfig, tournament_size: int = 3) -> None:
+    def __init__(
+        self, problem: ContainerLayoutProblem, config: SimulationConfig, tournament_size: int = 3
+    ) -> None:
         super().__init__(problem, tournament_size=tournament_size)
         self.config = config
 
@@ -317,7 +323,9 @@ class ContainerMutation(Operator):
     config: SimulationConfig
     mutation_rate: float
 
-    def __init__(self, problem: ContainerLayoutProblem, config: SimulationConfig, mutation_rate: float) -> None:
+    def __init__(
+        self, problem: ContainerLayoutProblem, config: SimulationConfig, mutation_rate: float
+    ) -> None:
         super().__init__(problem)
         self.config = config
         self.mutation_rate = mutation_rate
@@ -352,6 +360,7 @@ class GeneticSolver:
         a przy remisie najkrótszy średni dystans. Brak poprawnych układów daje pustą listę.
         """
         raise NotImplementedError
+
 
 class LayoutVisualizer:
     """Rysuje moduły, wolne przejścia i pojedyncze ustalone wejście każdej usługi."""
