@@ -254,6 +254,15 @@ class FitnessEvaluator:
         """
         raise NotImplementedError
 
+    def evaluate_batch(self, genomes: torch.Tensor) -> torch.Tensor:
+        """Ocenia paczkę układów operacjami PyTorch na urządzeniu tensora.
+
+        Wejście ma kształt (liczba_osobników, max_containers, 5).
+        Wynik ma kształt (liczba_osobników, 3). Kolumny to liczba mieszkań,
+        średni dystans i suma kar, jak w evaluate.
+        """
+        raise NotImplementedError
+
     def _calculate_infrastructure_penalties(self, genome: Genome, id_grid: IdGrid) -> float:
         """Liczy kary za niedobór usług i brak wolnych pól.
 
@@ -290,6 +299,18 @@ class ContainerLayoutProblem(Problem):
     def _evaluate(self, solution: Solution) -> None:
         """Wywołuje evaluator.evaluate(solution.values) i zapisuje wynik przez solution.set_evals(...)."""
         raise NotImplementedError
+
+    def _evaluate_batch(self, batch: SolutionBatch) -> None:
+        """Ocenia paczkę układów. Na tensorach CUDA można liczyć je równolegle na GPU.
+
+        Zmienia kształt batch.values na (len(batch), max_containers, 5),
+        przekazuje genomy do evaluator.evaluate_batch i zapisuje wyniki
+        przez batch.set_evals.
+        """
+
+        genomes = batch.values.reshape(len(batch), self.max_containers, 5)
+        scores = self.evaluator.evaluate_batch(genomes)
+        batch.set_evals(scores)
 
 
 class Block2DCrossOver(CrossOver):
