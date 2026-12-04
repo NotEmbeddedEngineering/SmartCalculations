@@ -24,6 +24,8 @@ class BodyDirection(Enum):
 
 
 class DoorSide(Enum):
+    """Kod drzwi to dwukrotność indeksu strony w enumie plus numer połowy (0 lub 1)."""
+
     RIGHT = (0, 1)
     DOWN = (1, 0)
     LEFT = (0, -1)
@@ -57,15 +59,6 @@ class SimulationConfig:
     missing_empty_cell_penalty: float = 1.0  # Za każde brakujące wolne pole.
 
 
-class LayoutIndividual:
-    grid: list[list[Cell]]
-    fitness: float
-
-    def __init__(self, grid: list[list[Cell]], fitness: float = float("inf")) -> None:
-        self.grid = grid
-        self.fitness = fitness
-
-
 # Genome to lista wpisów odczytanych z tensora EvoTorch.
 # Jeden wpis opisuje cały kontener jako [typ, wiersz, kolumna, orientacja, kod drzwi].
 # Wiersz i kolumna wskazują lewą lub górną połowę kontenera. Wpis EMPTY jest pomijany.
@@ -76,8 +69,14 @@ Genome: TypeAlias = list[list[int]]
 IdGrid: TypeAlias = list[list[int]]
 DistanceGrid: TypeAlias = list[list[list[int]]]
 
-DOOR_SIDES: tuple[DoorSide, ...] = (DoorSide.RIGHT, DoorSide.DOWN, DoorSide.LEFT, DoorSide.TOP)
 
+class LayoutIndividual:
+    grid: list[list[Cell]]
+    fitness: float
+
+    def __init__(self, grid: list[list[Cell]], fitness: float = float("inf")) -> None:
+        self.grid = grid
+        self.fitness = fitness
 
 def decode_to_id_grid(flat_values: torch.Tensor, config: SimulationConfig) -> tuple[Genome, IdGrid]:
     """Czyta tensor EvoTorch po pięć liczb na wpis i zwraca genom oraz planszę ID.
@@ -94,17 +93,17 @@ def decode_to_id_grid(flat_values: torch.Tensor, config: SimulationConfig) -> tu
         if module_type == ModuleType.EMPTY:
             continue
 
-        if direction == BodyDirection.RIGHT.value:
+        if BodyDirection(direction) is BodyDirection.RIGHT:
             body_row, body_col = row, col + 1
-        elif direction == BodyDirection.DOWN.value:
-            body_row, body_col = row + 1, col
         else:
-            raise ValueError(f"Nieznana orientacja kontenera: {direction}.")
+            body_row, body_col = row + 1, col
+
+        # Walidacja, później po zaimplementowaniu można wywalić Raise'y
         if not (0 <= row <= body_row < config.rows and 0 <= col <= body_col < config.cols):
             raise ValueError(f"Kontener {cid} wychodzi poza planszę.")
         if id_grid[row][col] != -1 or id_grid[body_row][body_col] != -1:
             raise ValueError(f"Kontener {cid} nakłada się na inny kontener.")
-        if module_type != ModuleType.LIVING and not 0 <= door_code < 2 * len(DOOR_SIDES):
+        if module_type != ModuleType.LIVING and not 0 <= door_code < 2 * len(DoorSide):
             raise ValueError(f"Kontener {cid} ma niepoprawny kod drzwi: {door_code}.")
 
         id_grid[row][col] = id_grid[body_row][body_col] = cid
@@ -129,7 +128,7 @@ def decode_to_layout(flat_values: torch.Tensor, config: SimulationConfig) -> Lay
         door = None
 
         if mod_type in (ModuleType.KITCHEN, ModuleType.SANITARY, ModuleType.COMMON):
-            door = Door(side=DOOR_SIDES[door_code // 2], on_body=bool(door_code % 2))
+            door = Door(side=tuple(DoorSide)[door_code // 2], on_body=bool(door_code % 2))
 
         cell = Cell(module_type=mod_type, body_direction=direction, door=door)
         grid[r][c] = cell
@@ -157,8 +156,7 @@ class FitnessEvaluator:
         self.config = config
 
     def _empty_cell_in_front_of_door(
-        self, id_grid: IdGrid, row: int, col: int, direction: int, door_code: int
-    ) -> tuple[int, int] | None:
+            self, id_grid: IdGrid, row: int, col: int, direction: int, door_code: int) -> tuple[int, int] | None:
         """Zwraca wolne pole przed drzwiami. Poza planszą lub przy zajętym polu zwraca None."""
         if door_code % 2 == 1:  # Drzwi na drugiej połowie kontenera.
             if direction == BodyDirection.RIGHT.value:
@@ -166,7 +164,7 @@ class FitnessEvaluator:
             else:
                 row += 1
 
-        dr, dc = DOOR_SIDES[door_code // 2].value
+        dr, dc = tuple(DoorSide)[door_code // 2].value
         row += dr
         col += dc
 
@@ -232,8 +230,7 @@ class FitnessEvaluator:
             level += 1
 
     def _calculate_avg_distance_to_amenities(
-        self, genome: Genome, id_grid: IdGrid, distances: DistanceGrid
-    ) -> tuple[float | None, int]:
+            self, genome: Genome, id_grid: IdGrid, distances: DistanceGrid) -> tuple[float | None, int]:
         """Dobiera położenie drzwi każdego mieszkania na podstawie mapy BFS.
 
         Z genome odczytuje położenie mieszkań, a w id_grid szuka pustych pól
@@ -301,8 +298,7 @@ class Block2DCrossOver(CrossOver):
     config: SimulationConfig
 
     def __init__(
-        self, problem: ContainerLayoutProblem, config: SimulationConfig, tournament_size: int = 3
-    ) -> None:
+        self, problem: ContainerLayoutProblem, config: SimulationConfig, tournament_size: int = 3) -> None:
         super().__init__(problem, tournament_size=tournament_size)
         self.config = config
 
@@ -324,8 +320,7 @@ class ContainerMutation(Operator):
     mutation_rate: float
 
     def __init__(
-        self, problem: ContainerLayoutProblem, config: SimulationConfig, mutation_rate: float
-    ) -> None:
+        self, problem: ContainerLayoutProblem, config: SimulationConfig, mutation_rate: float) -> None:
         super().__init__(problem)
         self.config = config
         self.mutation_rate = mutation_rate
@@ -358,6 +353,8 @@ class GeneticSolver:
         dla każdego mieszkania i wymaganą liczbę wolnych pól. Układy z karami
         mogą brać udział w ewolucji. Pierwszy wynik ma najwięcej mieszkań,
         a przy remisie najkrótszy średni dystans. Brak poprawnych układów daje pustą listę.
+
+        Dodać Logger
         """
         raise NotImplementedError
 

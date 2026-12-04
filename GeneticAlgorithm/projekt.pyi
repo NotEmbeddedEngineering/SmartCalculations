@@ -21,6 +21,8 @@ class BodyDirection(Enum):
     DOWN = 1
 
 class DoorSide(Enum):
+    """Kod drzwi to dwukrotność indeksu strony w enumie plus numer połowy (0 lub 1)."""
+
     RIGHT = (0, 1)
     DOWN = (1, 0)
     LEFT = (0, -1)
@@ -71,8 +73,6 @@ IdGrid: TypeAlias = list[list[int]]
 # Na każdej pozycji: [kuchnia, sanitariaty, przestrzeń wspólna].
 DistanceGrid: TypeAlias = list[list[list[int]]]
 
-# Kod drzwi to dwukrotność indeksu strony plus 1, jeśli drzwi są na drugiej połowie.
-DOOR_SIDES: tuple[DoorSide, ...]
 
 def decode_to_id_grid(flat_values: torch.Tensor, config: SimulationConfig) -> tuple[Genome, IdGrid]:
     """Czyta tensor EvoTorch po pięć liczb na wpis i zwraca genom oraz planszę ID.
