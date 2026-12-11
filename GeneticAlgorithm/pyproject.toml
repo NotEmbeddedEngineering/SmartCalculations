@@ -1,12 +1,16 @@
-# Sprawdzone środowisko: Python 3.11.7, PyTorch 2.15.0 (CPU).
+# Metadane projektu i wymagania do uruchomienia symulacji.
 [project]
 name = "kontenery"
 version = "0.1.0"
+description = "Optymalizacja rozmieszczenia modułów kontenerowych algorytmem genetycznym."
+readme = "README.md"
+requires-python = ">=3.11,<3.12"
 dependencies = [
     "evotorch==0.6.1",
     "torch==2.15.0",
 ]
 
+# Narzędzia do pracy nad kodem.
 [dependency-groups]
 dev = ["ruff==0.17.6"]
 

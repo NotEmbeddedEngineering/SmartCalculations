@@ -1,0 +1,33 @@
+# Metadane projektu i zależności notebooka.
+[project]
+name = "ffnn-and-som"
+version = "0.1.0"
+description = "Klasyfikacja i analiza danych z użyciem sieci FFNN oraz map samoorganizujących się (SOM)."
+readme = "README.md"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "ipykernel",
+    "jupyterlab>=4.6.7",
+    "keras",
+    "matplotlib",
+    "minisom",
+    "numpy",
+    "pandas",
+    "scikit-learn",
+    "scipy",
+    "seaborn",
+    "tensorflow",
+    "ucimlrepo",
+]
+
+# Narzędzia do pracy nad notebookiem.
+[dependency-groups]
+dev = ["ruff==0.17.6"]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+
+[tool.ruff.lint]
+# Podstawowe błędy Pythona i kolejność importów.
+select = ["E4", "E7", "E9", "F", "I"]
