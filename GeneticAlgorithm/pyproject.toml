@@ -12,7 +12,7 @@ dependencies = [
 
 # Narzędzia do pracy nad kodem.
 [dependency-groups]
-dev = ["ruff==0.17.6"]
+dev = ["poethepoet", "ruff==0.17.6"]
 
 [tool.ruff]
 target-version = "py311"
@@ -25,4 +25,15 @@ extend-select = [
     "ANN201",  # Typ wyniku funkcji publicznych.
     "ANN202",  # Typ wyniku funkcji prywatnych.
     "B905",    # Jawny wybór strict=True lub strict=False w zip().
+]
+
+[tool.poe]
+# Polecenia korzystają ze środowiska przygotowanego przez uv run --locked.
+executor = "simple"
+
+[tool.poe.tasks.kontenery]
+help = "Sprawdź kod Ruffem i uruchom projekt.py."
+sequence = [
+    { cmd = "ruff check .", ignore_fail = [1] },
+    { cmd = "python projekt.py" },
 ]

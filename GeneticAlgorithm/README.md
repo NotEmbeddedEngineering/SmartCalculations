@@ -21,3 +21,12 @@ Sprawdzenie kodu Ruffem:
 ```console
 uv run --locked ruff check .
 ```
+
+## Uruchomienie z Ruffem
+
+```console
+uv run --locked poe kontenery
+```
+
+Zadanie wypisuje uwagi Ruffa przed uruchomieniem `projekt.py`. Uwagi o kodzie
+nie blokują uruchomienia pliku.

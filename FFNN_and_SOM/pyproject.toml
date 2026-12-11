@@ -22,7 +22,7 @@ dependencies = [
 
 # Narzędzia do pracy nad notebookiem.
 [dependency-groups]
-dev = ["ruff==0.17.6"]
+dev = ["poethepoet", "ruff==0.17.6"]
 
 [tool.ruff]
 target-version = "py313"
@@ -31,3 +31,14 @@ line-length = 100
 [tool.ruff.lint]
 # Podstawowe błędy Pythona i kolejność importów.
 select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.poe]
+# Polecenia korzystają ze środowiska przygotowanego przez uv run --locked.
+executor = "simple"
+
+[tool.poe.tasks.notebook]
+help = "Sprawdź notebook Ruffem i otwórz go w JupyterLabie."
+sequence = [
+    { cmd = "ruff check FFNN_i_SOM.ipynb", ignore_fail = [1] },
+    { cmd = "jupyter lab FFNN_i_SOM.ipynb" },
+]
