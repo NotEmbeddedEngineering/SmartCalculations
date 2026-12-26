@@ -72,11 +72,21 @@ DistanceGrid: TypeAlias = list[list[list[int]]]
 
 class LayoutIndividual:
     grid: list[list[Cell]]
-    fitness: float
+    living_count: int
+    avg_distance: float
+    penalty: float
 
-    def __init__(self, grid: list[list[Cell]], fitness: float = float("inf")) -> None:
+    def __init__(
+        self,
+        grid: list[list[Cell]],
+        living_count: int = 0,
+        avg_distance: float = float("inf"),
+        penalty: float = 0.0,
+    ) -> None:
         self.grid = grid
-        self.fitness = fitness
+        self.living_count = living_count
+        self.avg_distance = avg_distance
+        self.penalty = penalty
 
 def decode_to_id_grid(flat_values: torch.Tensor, config: SimulationConfig) -> tuple[Genome, IdGrid]:
     """Czyta tensor EvoTorch po pięć liczb na wpis i zwraca genom oraz planszę ID.
@@ -246,20 +256,13 @@ class FitnessEvaluator:
         raise NotImplementedError
 
     def evaluate(self, flat_values: torch.Tensor) -> tuple[int, float, float]:
-        """Zwraca liczbę mieszkań, średni dystans i sumę kar.
+        """Zwraca liczbę dostępnych mieszkań, średni dystans i sumę kar.
 
-        Liczy wszystkie mieszkania. Do kar za infrastrukturę dolicza
-        inaccessible_living_penalty za każde mieszkanie bez kompletu dojść.
-        Gdy średni dystans to None, jako dystans podaje liczbę pól planszy.
-        """
-        raise NotImplementedError
-
-    def evaluate_batch(self, genomes: torch.Tensor) -> torch.Tensor:
-        """Ocenia paczkę układów operacjami PyTorch na urządzeniu tensora.
-
-        Wejście ma kształt (liczba_osobników, max_containers, 5).
-        Wynik ma kształt (liczba_osobników, 3). Kolumny to liczba mieszkań,
-        średni dystans i suma kar, jak w evaluate.
+        W pierwszym celu liczy tylko mieszkania z kompletem dojść do wszystkich
+        trzech usług, żeby odcięte mieszkania nie nabijały wyniku na froncie Pareto.
+        Do kar za infrastrukturę dolicza inaccessible_living_penalty za każde
+        mieszkanie bez kompletu dojść. Gdy średni dystans to None, jako dystans
+        podaje liczbę pól planszy.
         """
         raise NotImplementedError
 
@@ -280,7 +283,12 @@ class ContainerLayoutProblem(Problem):
     evaluator: FitnessEvaluator
     max_containers: int
 
-    def __init__(self, config: SimulationConfig, evaluator: FitnessEvaluator) -> None:
+    def __init__(
+        self,
+        config: SimulationConfig,
+        evaluator: FitnessEvaluator,
+        num_actors: int | str = 0,
+    ) -> None:
         self.config = config
         self.evaluator = evaluator
         self.max_containers = (config.rows * config.cols) // 2
@@ -289,7 +297,7 @@ class ContainerLayoutProblem(Problem):
             objective_sense=["max", "min", "min"],  # [mieszkania, dystans, kary]
             solution_length=self.max_containers * 5,
             dtype=torch.int64,
-            num_actors="max",
+            num_actors=num_actors,
         )
 
     def _fill(self, values: torch.Tensor) -> None:
@@ -298,19 +306,7 @@ class ContainerLayoutProblem(Problem):
 
     def _evaluate(self, solution: Solution) -> None:
         """Wywołuje evaluator.evaluate(solution.values) i zapisuje wynik przez solution.set_evals(...)."""
-        raise NotImplementedError
-
-    def _evaluate_batch(self, batch: SolutionBatch) -> None:
-        """Ocenia paczkę układów. Na tensorach CUDA można liczyć je równolegle na GPU.
-
-        Zmienia kształt batch.values na (len(batch), max_containers, 5),
-        przekazuje genomy do evaluator.evaluate_batch i zapisuje wyniki
-        przez batch.set_evals.
-        """
-
-        genomes = batch.values.reshape(len(batch), self.max_containers, 5)
-        scores = self.evaluator.evaluate_batch(genomes)
-        batch.set_evals(scores)
+        solution.set_evals(self.evaluator.evaluate(solution.values))
 
 
 class Block2DCrossOver(CrossOver):
@@ -367,13 +363,16 @@ class GeneticSolver:
         population_size: int,
         mutation_rate: float,
         tournament_size: int = 3,
+        max_penalty: float = 0.0,
     ) -> list[LayoutIndividual]:
         """Zwraca front Pareto spośród poprawnych układów z końcowej populacji.
 
-        Układ musi mieć przynajmniej jedno mieszkanie, dojście do kompletu usług
-        dla każdego mieszkania i wymaganą liczbę wolnych pól. Układy z karami
-        mogą brać udział w ewolucji. Pierwszy wynik ma najwięcej mieszkań,
-        a przy remisie najkrótszy średni dystans. Brak poprawnych układów daje pustą listę.
+        Układ końcowy musi mieć przynajmniej jedno mieszkanie, dojście do kompletu
+        usług dla każdego mieszkania (brak odciętych mieszkań) oraz karę
+        infrastrukturalną nie większą niż max_penalty (domyślnie 0.0).
+        Układy z karami mogą brać udział w ewolucji. Pierwszy wynik ma najwięcej
+        mieszkań, a przy remisie najkrótszy średni dystans. Brak poprawnych
+        układów daje pustą listę.
 
         Dodać Logger
         """

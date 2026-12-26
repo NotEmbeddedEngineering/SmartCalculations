@@ -58,9 +58,17 @@ class LayoutIndividual:
     """Zdekodowana plansza do wizualizacji. Głowa to lewa lub górna połowa kontenera."""
 
     grid: list[list[Cell]]
-    fitness: float
+    living_count: int
+    avg_distance: float
+    penalty: float
 
-    def __init__(self, grid: list[list[Cell]], fitness: float = ...) -> None: ...
+    def __init__(
+        self,
+        grid: list[list[Cell]],
+        living_count: int = 0,
+        avg_distance: float = ...,
+        penalty: float = 0.0,
+    ) -> None: ...
 
 # Genome to lista wpisów odczytanych z tensora EvoTorch.
 # Jeden wpis opisuje cały kontener jako [typ, wiersz, kolumna, orientacja, kod drzwi].
@@ -133,19 +141,13 @@ class FitnessEvaluator:
         """
 
     def evaluate(self, flat_values: torch.Tensor) -> tuple[int, float, float]:
-        """Zwraca liczbę mieszkań, średni dystans i sumę kar.
+        """Zwraca liczbę dostępnych mieszkań, średni dystans i sumę kar.
 
-        Liczy wszystkie mieszkania. Do kar za infrastrukturę dolicza
-        inaccessible_living_penalty za każde mieszkanie bez kompletu dojść.
-        Gdy średni dystans to None, jako dystans podaje liczbę pól planszy.
-        """
-
-    def evaluate_batch(self, genomes: torch.Tensor) -> torch.Tensor:
-        """Ocenia paczkę układów operacjami PyTorch na urządzeniu tensora.
-
-        Wejście ma kształt (liczba_osobników, max_containers, 5).
-        Wynik ma kształt (liczba_osobników, 3). Kolumny to liczba mieszkań,
-        średni dystans i suma kar, jak w evaluate.
+        W pierwszym celu liczy tylko mieszkania z kompletem dojść do wszystkich
+        trzech usług, żeby odcięte mieszkania nie nabijały wyniku na froncie Pareto.
+        Do kar za infrastrukturę dolicza inaccessible_living_penalty za każde
+        mieszkanie bez kompletu dojść. Gdy średni dystans to None, jako dystans
+        podaje liczbę pól planszy.
         """
 
     def _calculate_infrastructure_penalties(self, genome: Genome, id_grid: IdGrid) -> float:
@@ -163,20 +165,17 @@ class ContainerLayoutProblem(Problem):
     evaluator: FitnessEvaluator
     max_containers: int
 
-    def __init__(self, config: SimulationConfig, evaluator: FitnessEvaluator) -> None: ...
+    def __init__(
+        self,
+        config: SimulationConfig,
+        evaluator: FitnessEvaluator,
+        num_actors: int | str = 0,
+    ) -> None: ...
     def _fill(self, values: torch.Tensor) -> None:
         """Wypełnia tensor populacji bezkolizyjnymi układami."""
 
     def _evaluate(self, solution: Solution) -> None:
         """Przekazuje wynik oceny do Solution.set_evals."""
-
-    def _evaluate_batch(self, batch: SolutionBatch) -> None:
-        """Ocenia paczkę układów. Na tensorach CUDA można liczyć je równolegle na GPU.
-
-        Zmienia kształt batch.values na (len(batch), max_containers, 5),
-        przekazuje genomy do evaluator.evaluate_batch i zapisuje wyniki
-        przez batch.set_evals.
-        """
 
 class Block2DCrossOver(CrossOver):
     """Operator krzyżowania blokowego 2D."""
@@ -220,13 +219,16 @@ class GeneticSolver:
         population_size: int,
         mutation_rate: float,
         tournament_size: int = 3,
+        max_penalty: float = 0.0,
     ) -> list[LayoutIndividual]:
         """Zwraca front Pareto spośród poprawnych układów z końcowej populacji.
 
-        Układ musi mieć przynajmniej jedno mieszkanie, dojście do kompletu usług
-        dla każdego mieszkania i wymaganą liczbę wolnych pól. Układy z karami
-        mogą brać udział w ewolucji. Pierwszy wynik ma najwięcej mieszkań,
-        a przy remisie najkrótszy średni dystans. Brak poprawnych układów daje pustą listę.
+        Układ końcowy musi mieć przynajmniej jedno mieszkanie, dojście do kompletu
+        usług dla każdego mieszkania (brak odciętych mieszkań) oraz karę
+        infrastrukturalną nie większą niż max_penalty (domyślnie 0.0).
+        Układy z karami mogą brać udział w ewolucji. Pierwszy wynik ma najwięcej
+        mieszkań, a przy remisie najkrótszy średni dystans. Brak poprawnych
+        układów daje pustą listę.
         """
 
 class LayoutVisualizer:
