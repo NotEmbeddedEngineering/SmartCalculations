@@ -367,6 +367,10 @@ class ContainerMutation(Operator):
         planszę), ruch jest pomijany bez psucia układu. Po wywołaniu każdy osobnik
         w batch musi nadal przejść decode_to_id_grid bez ValueError.
         """
+
+        """
+        Fajny polimorfizm tu może wjechać!
+        """
         raise NotImplementedError
 
 
