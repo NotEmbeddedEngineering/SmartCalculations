@@ -5,9 +5,11 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import ClassVar, TypeAlias
 
+import matplotlib.pyplot as plt
 import torch
 from evotorch import Problem, Solution, SolutionBatch
 from evotorch.operators import CrossOver, Operator
+from matplotlib.patches import Patch, Rectangle
 
 
 class ModuleType(Enum):
@@ -407,8 +409,91 @@ class GeneticSolver:
 
 
 class LayoutVisualizer:
-    """Rysuje moduły, wolne przejścia i pojedyncze ustalone wejście każdej usługi."""
+    """Rysuje moduły, wolne przejścia i wejścia usług."""
+
+    STYLES: ClassVar[dict[ModuleType, tuple[str, str, str]]] = {
+        ModuleType.LIVING: ("#CFE2FF", "M", "Mieszkanie"),
+        ModuleType.KITCHEN: ("#FFE5B4", "K", "Kuchnia"),
+        ModuleType.SANITARY: ("#C7F0DB", "S", "Sanitariaty"),
+        ModuleType.COMMON: ("#E2D4F8", "W", "Wspólna"),
+    }
+
+    def _draw_door(
+        self,
+        ax: plt.Axes,
+        row: int,
+        col: int,
+        direction: BodyDirection | None,
+        door: Door,
+        fill_color: str,
+        margin: float,
+    ) -> None:
+        """Rysuje otwór w ścianie i skrzydło drzwi uchylone o 45° do wnętrza."""
+        if door.on_body:
+            if direction is BodyDirection.RIGHT:
+                col += 1
+            else:
+                row += 1
+        side_row, side_col = door.side.value
+        wall_x = col + 0.5 + (0.5 - margin) * side_col
+        wall_y = row + 0.5 + (0.5 - margin) * side_row
+        along_x, along_y = -side_row, side_col
+        hinge_x, hinge_y = wall_x - 0.2 * along_x, wall_y - 0.2 * along_y
+
+        ax.plot((hinge_x, wall_x + 0.2 * along_x), (hinge_y, wall_y + 0.2 * along_y),
+                color=fill_color, lw=2.6, solid_capstyle="butt", zorder=3)
+        ax.plot((hinge_x, hinge_x + 0.28 * (along_x - side_col)),
+                (hinge_y, hinge_y + 0.28 * (along_y - side_row)),
+                color="#1E293B", lw=1.8, solid_capstyle="round", zorder=4)
 
     def render(self, individual: LayoutIndividual, output_file: str | None = None) -> None:
         """Wyświetla plan lub zapisuje go do pliku, gdy podano ścieżkę."""
-        raise NotImplementedError
+        grid = individual.grid
+        rows, cols = len(grid), len(grid[0])
+
+        margin = 0.05
+        fig, ax = plt.subplots(figsize=(cols * 0.75 + 1, rows * 0.75 + 1.5))
+        ax.set(facecolor="#F8FAFC", xlim=(0, cols), ylim=(rows, 0), aspect="equal")
+        ax.set_xticks(range(cols + 1))
+        ax.set_yticks(range(rows + 1))
+        ax.set_axisbelow(True)
+        ax.grid(color="#E2E8F0", linewidth=0.8)
+        ax.tick_params(labelbottom=False, labelleft=False, length=0)
+
+        drawn_cells: set[int] = set()
+        for row, row_cells in enumerate(grid):
+            for col, cell in enumerate(row_cells):
+                if cell.module_type is ModuleType.EMPTY or id(cell) in drawn_cells:
+                    continue
+                drawn_cells.add(id(cell))
+                width = 2 if cell.body_direction is BodyDirection.RIGHT else 1
+                height = 2 if cell.body_direction is BodyDirection.DOWN else 1
+                fill_color, letter, _ = self.STYLES[cell.module_type]
+                ax.add_patch(Rectangle(
+                    (col + margin, row + margin), width - 2 * margin, height - 2 * margin,
+                    facecolor=fill_color, edgecolor="#334155", linewidth=1.5, zorder=2,
+                ))
+                ax.text(col + width / 2, row + height / 2, letter,
+                        ha="center", va="center", fontweight="bold", color="#1E293B", zorder=3)
+                if cell.door is not None:
+                    self._draw_door(ax, row, col, cell.body_direction, cell.door, fill_color,
+                                    margin)
+
+        ax.set_title(
+            f"Mieszkania: {individual.living_count}"
+            f"  |  Śr. dystans: {individual.avg_distance:.2f}"
+            f"  |  Kara: {individual.penalty:.1f}",
+            fontsize=10, pad=10,
+        )
+        legend = [
+            Patch(facecolor=fill_color, edgecolor="#334155", label=f"{letter} – {name}")
+            for fill_color, letter, name in self.STYLES.values()
+        ]
+        ax.legend(handles=legend, loc="upper center", bbox_to_anchor=(0.5, -0.04),
+                  ncol=4, frameon=False, fontsize=8.5)
+
+        if output_file is not None:
+            fig.savefig(output_file, dpi=150, bbox_inches="tight")
+        else:
+            plt.show()
+        plt.close(fig)
