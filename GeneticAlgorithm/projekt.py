@@ -320,18 +320,27 @@ class Block2DCrossOver(CrossOver):
         self.config = config
 
     def _do_cross_over(self, parents1: torch.Tensor, parents2: torch.Tensor) -> SolutionBatch:
-        """Ma połączyć rodziców z odpowiadających sobie wierszy obu tensorów.
+        """Łączy pary rodziców z odpowiadających sobie wierszy parents1 i parents2.
 
-        Dla każdej pary losuje prostokąt. Każde dziecko bierze kontenery
-        spoza prostokąta od jednego rodzica, a te wewnątrz od drugiego.
-        Jeśli granica przecina kontener u któregoś rodzica, dzieci dostają
-        kopie układów rodziców. Wynik to jeden SolutionBatch ze wszystkimi dziećmi.
+        Wejście ma kształt (num_pairs, max_containers * 5). Dla każdej pary:
+        1. Losuje prostokąt [r1..r2] x [c1..c2] w granicach planszy.
+        2. Dla każdego aktywnego kontenera (pomijając EMPTY) sprawdza obie połówki
+           (głowę i ciało): obie w prostokącie -> wewnątrz, obie poza -> poza,
+           po przeciwnych stronach granicy -> kontener przecięty, pomijany.
+        3. Tworzy dwoje dzieci:
+           - dziecko 1: poza prostokątem z parents1[i] + wewnątrz z parents2[i],
+           - dziecko 2: poza prostokątem z parents2[i] + wewnątrz z parents1[i].
+        4. Pakuje kontenery do wierszy długości max_containers * 5 z paddingiem
+           zerowym (EMPTY) i zwraca SolutionBatch z 2 * len(parents1) dziećmi
+           (np. przez self._make_children_batch(child_values)).
+
+        Każde dziecko jest z definicji bezkolizyjne i musi przejść decode_to_id_grid.
         """
         raise NotImplementedError
 
 
 class ContainerMutation(Operator):
-    """Natywny operator mutacji (przesunięcie, obrót, zmiana typu) na tensorze populacji."""
+    """Natywny operator mutacji układów kontenerów na tensorze populacji."""
 
     config: SimulationConfig
     mutation_rate: float
@@ -343,7 +352,21 @@ class ContainerMutation(Operator):
         self.mutation_rate = mutation_rate
 
     def _do(self, batch: SolutionBatch) -> None:
-        """Modyfikuje batch.access_values() w miejscu dla wylosowanych osobników."""
+        """Modyfikuje batch.access_values() w miejscu dla wylosowanych osobników.
+
+        Dla każdego osobnika z prawdopodobieństwem mutation_rate odtwarza zajętość
+        planszy i wykonuje losowo wybrany poprawny ruch mutacji:
+        - przesunięcie kontenera na dwa wolne pola (po zwolnieniu starych pól),
+        - obrót kontenera (RIGHT <-> DOWN), jeśli nowe pole ciała jest wolne,
+        - zmiana typu modułu (przy zmianie na usługę: ustawienie door_code 0..7),
+        - zmiana door_code (0..7) dla modułu usługowego,
+        - dodanie nowego kontenera na dwóch wolnych sąsiednich polach (w wolny slot EMPTY),
+        - usunięcie kontenera (wyzerowanie wpisu na EMPTY).
+
+        Jeśli wylosowany ruch nie ma poprawnego wariantu (kolizja lub wyjście poza
+        planszę), ruch jest pomijany bez psucia układu. Po wywołaniu każdy osobnik
+        w batch musi nadal przejść decode_to_id_grid bez ValueError.
+        """
         raise NotImplementedError
 
 
