@@ -91,10 +91,7 @@ def decode_to_id_grid(flat_values: torch.Tensor, config: SimulationConfig) -> tu
     """
 
 def decode_to_layout(flat_values: torch.Tensor, config: SimulationConfig) -> LayoutIndividual:
-    """Zwraca planszę do narysowania. Obie połówki wskazują na ten sam Cell.
-
-    Korzysta z tych samych kontroli co decode_to_id_grid.
-    """
+    """Zwraca planszę do narysowania. Obie połówki wskazują na ten sam Cell."""
 
 class FitnessEvaluator:
     """Ocenia układ za pomocą genomu i mapy zajętości."""

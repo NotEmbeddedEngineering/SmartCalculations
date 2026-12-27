@@ -124,10 +124,7 @@ def decode_to_id_grid(flat_values: torch.Tensor, config: SimulationConfig) -> tu
 
 
 def decode_to_layout(flat_values: torch.Tensor, config: SimulationConfig) -> LayoutIndividual:
-    """Zwraca planszę do narysowania. Obie połówki wskazują na ten sam Cell.
-
-    Korzysta z tych samych kontroli co decode_to_id_grid.
-    """
+    """Zwraca planszę do narysowania. Obie połówki wskazują na ten sam Cell."""
     genome, _ = decode_to_id_grid(flat_values, config)
     grid = [[Cell(ModuleType.EMPTY) for _ in range(config.cols)] for _ in range(config.rows)]
 
@@ -180,10 +177,9 @@ class FitnessEvaluator:
         row += dr
         col += dc
 
-        if not (0 <= row < self.config.rows and 0 <= col < self.config.cols):
-            return None
-        if id_grid[row][col] == -1:
+        if 0 <= row < self.config.rows and 0 <= col < self.config.cols and id_grid[row][col] == -1:
             return row, col
+
         return None
 
     def _build_distance_grid(self, genome: Genome, id_grid: IdGrid) -> DistanceGrid:
@@ -230,15 +226,15 @@ class FitnessEvaluator:
                 for di, dj in self.DIRECTIONS:
                     r, c = i + di, j + dj
 
-                    if not (0 <= r < self.config.rows and 0 <= c < self.config.cols):
-                        continue
-                    if id_grid[r][c] != -1:
-                        continue
-                    if distances[r][c][service_index] != -1:
-                        continue
+                    if (
+                        0 <= r < self.config.rows
+                        and 0 <= c < self.config.cols
+                        and id_grid[r][c] == -1
+                        and distances[r][c][service_index] == -1
+                    ):
 
-                    distances[r][c][service_index] = level + 1
-                    queue.append((r, c))
+                        distances[r][c][service_index] = level + 1
+                        queue.append((r, c))
             level += 1
 
     def _calculate_avg_distance_to_amenities(
